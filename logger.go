@@ -1,203 +1,114 @@
 package main
 
 import (
-	"io"
-	"strconv"
-	"sync"
+	"fmt"
+	"os"
+	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
-type LogReason uint8
+const logName = "goom.log"
 
-const (
-	ReasonNone LogReason = iota
-	ReasonRogue
-	ReasonExcessiveSize
-	ReasonRapidGrowth
-)
-
-const targetProcessNameWidth = 20
-
-type logEvent struct {
-	message [64]byte
-	name    [32]byte
-	msgType int
-	commit  float64
-	bytes   uint64
-	msgLen  int
-	nameLen int
+type event struct {
+	when    time.Time
+	message string
 	pid     uint32
-	reason  LogReason
+	private uint64
+	name    [maxName + 1]uint16
+	err     error
+	code    syscall.Errno
 }
 
-var (
-	logMu      sync.RWMutex
-	logClosed  bool
-	loggerDone = make(chan struct{})
-)
+type logger struct {
+	events  chan event
+	dropped atomic.Uint64
+	limit   atomic.Int64
+	console bool
+}
 
-func sendEvent(ev logEvent) {
-	logMu.RLock()
-	defer logMu.RUnlock()
-
-	if logClosed {
-		return
-	}
+func (log *logger) send(entry event) {
+	entry.when = time.Now()
 
 	select {
-	case logChan <- ev:
+	case log.events <- entry:
 	default:
+		log.dropped.Add(1)
 	}
 }
 
-func sendMsg(msgType int, text string) {
-	var event logEvent
+func (log *logger) run(root *os.Root) {
+	var failures uint64
 
-	event.msgType = msgType
-	event.msgLen = copy(event.message[:], text)
+	for entry := range log.events {
+		dropped := log.dropped.Swap(0)
 
-	sendEvent(event)
-}
+		var line strings.Builder
 
-func startLogger(w io.Writer, useColor bool) {
-	go func() {
-		defer close(loggerDone)
+		line.Grow(160)
 
-		buf := make([]byte, 0, 512)
+		fmt.Fprintf(&line, "%s %s", entry.when.Format(time.RFC3339Nano), entry.message)
 
-		for ev := range logChan {
-			buf = buf[:0]
-
-			if useColor {
-				buf = append(buf, "\x1b[90m"...)
-			}
-
-			buf = time.Now().AppendFormat(buf, "2006-01-02 15:04:05")
-
-			if useColor {
-				buf = append(buf, "\x1b[0m"...)
-			}
-
-			buf = append(buf, " ["...)
-
-			switch ev.msgType {
-			case 0:
-				buf = append(buf, "INFO"...)
-			case 1:
-				if useColor {
-					buf = append(buf, "\x1b[33m"...)
-				}
-
-				buf = append(buf, "WARN"...)
-			case 2:
-				if useColor {
-					buf = append(buf, "\x1b[31m"...)
-				}
-
-				buf = append(buf, "KILL"...)
-			default:
-				if useColor {
-					buf = append(buf, "\x1b[94m"...)
-				}
-
-				buf = append(buf, "????"...)
-			}
-
-			if useColor {
-				buf = append(buf, "\x1b[0m"...)
-			}
-
-			buf = append(buf, "] "...)
-
-			if ev.msgLen > 0 {
-				buf = append(buf, ev.message[:ev.msgLen]...)
-			} else {
-				buf = appendUintPadded(buf, uint64(ev.pid), 7)
-				buf = append(buf, "/ "...)
-
-				if ev.nameLen > 0 {
-					buf = appendProcessName(buf, ev.name[:ev.nameLen])
-				} else {
-					buf = appendProcessName(buf, []byte("unknown"))
-				}
-
-				buf = append(buf, " | Private Commit: "...)
-				buf = appendUintPadded(buf, ev.bytes/(1<<20), 5)
-				buf = append(buf, " MB | System Commit: "...)
-				buf = appendCommitPadded(buf, ev.commit*100, 6)
-				buf = append(buf, " | "...)
-
-				switch ev.reason {
-				case ReasonRogue:
-					buf = append(buf, "Rogue Process (High Memory + Growth)"...)
-				case ReasonExcessiveSize:
-					buf = append(buf, "Excessive Size"...)
-				case ReasonRapidGrowth:
-					buf = append(buf, "Rapid Growth"...)
-				default:
-					buf = append(buf, "General Pressure"...)
-				}
-			}
-
-			buf = append(buf, '\n')
-
-			w.Write(buf)
+		if entry.pid != 0 {
+			fmt.Fprintf(&line, " pid=%d private=%dMiB", entry.pid, entry.private/mib)
 		}
-	}()
-}
 
-func stopLogger() {
-	logMu.Lock()
-	if !logClosed {
-		logClosed = true
+		if entry.name[0] != 0 {
+			fmt.Fprintf(&line, " image=%q", windows.UTF16ToString(entry.name[:]))
+		}
 
-		close(logChan)
+		if entry.err != nil {
+			fmt.Fprintf(&line, ": %v", entry.err)
+		}
+
+		if entry.code != 0 {
+			fmt.Fprintf(&line, " (Windows error %d: %v)", entry.code, entry.code)
+		}
+
+		if dropped != 0 || failures != 0 {
+			fmt.Fprintf(&line, " (dropped=%d write_errors=%d)", dropped, failures)
+		}
+
+		line.WriteByte('\n')
+
+		if log.console {
+			fmt.Print(line.String())
+		}
+
+		err := log.write(root, line.String())
+		if err != nil {
+			failures++
+			log.dropped.Add(dropped)
+			fmt.Fprintln(os.Stderr, "goom.log:", err)
+		} else {
+			failures = 0
+		}
 	}
-	logMu.Unlock()
-
-	<-loggerDone
 }
 
-func appendUintPadded(buf []byte, val uint64, width int) []byte {
-	var tmp [20]byte
-
-	b := strconv.AppendUint(tmp[:0], val, 10)
-	buf = append(buf, b...)
-
-	for i := len(b); i < width; i++ {
-		buf = append(buf, ' ')
-	}
-
-	return buf
-}
-
-func appendCommitPadded(buf []byte, val float64, width int) []byte {
-	var tmp [24]byte
-
-	b := strconv.AppendFloat(tmp[:0], val, 'f', 1, 64)
-	buf = append(buf, b...)
-	buf = append(buf, '%')
-
-	for i := len(b) + 1; i < width; i++ {
-		buf = append(buf, ' ')
-	}
-
-	return buf
-}
-
-func appendProcessName(buf []byte, name []byte) []byte {
-	n := len(name)
-	if n > targetProcessNameWidth {
-		buf = append(buf, name[:8]...)
-		buf = append(buf, "..."...)
-		buf = append(buf, name[n-9:]...)
-	} else {
-		buf = append(buf, name...)
-
-		for i := n; i < targetProcessNameWidth; i++ {
-			buf = append(buf, ' ')
+func (log *logger) write(root *os.Root, line string) error {
+	info, err := root.Stat(logName)
+	if err == nil && info.Size()+int64(len(line)) > log.limit.Load() {
+		err = root.Rename(logName, logName+".1")
+		if err != nil {
+			return err
 		}
 	}
 
-	return buf
+	file, err := root.OpenFile(logName, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+
+	_, err = file.WriteString(line)
+	closeErr := file.Close()
+
+	if err != nil {
+		return err
+	}
+
+	return closeErr
 }

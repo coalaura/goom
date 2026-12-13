@@ -1,84 +1,89 @@
-name: Build and Release
+name: Test and Release
 
 on:
+  pull_request:
   push:
-    tags:
-      - 'v*'
+    branches: [master]
+    tags: ['v*']
 
 permissions:
   contents: read
 
-env:
-  project_name: goom
-
 jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go mod verify
+      - run: go test ./...
+
   build:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        include:
-          - goarch: amd64
-          - goarch: arm64
+        goarch: [amd64, arm64]
       fail-fast: false
-
     steps:
-    - name: Checkout
-      uses: actions/checkout@v6
-
-    - name: Set up Go
-      uses: actions/setup-go@v6
-      with:
-        go-version-file: 'go.mod'
-        cache: false
-
-    - name: Cache Go build and modules
-      uses: actions/cache@v5
-      with:
-        path: |
-          ~/.cache/go-build
-          ~/go/pkg/mod
-        key: ${{ runner.os }}-go-windows-${{ matrix.goarch }}-${{ hashFiles('**/go.sum', '**/go.mod') }}
-        restore-keys: |
-          ${{ runner.os }}-go-windows-${{ matrix.goarch }}-
-
-    - name: Build
-      shell: bash
-      env:
-        GOOS: windows
-        GOARCH: ${{ matrix.goarch }}
-        CGO_ENABLED: 0
-      run: |
-        mkdir -p bin
-
-        go build \
-          -trimpath \
-          -buildvcs=false \
-          -ldflags "-s -w -X 'main.Version=${GITHUB_REF_NAME}'" \
-          -o "bin/${{ env.project_name }}-${{ matrix.goarch }}.exe" .
-
-    - name: Upload Artifact
-      uses: actions/upload-artifact@v6
-      with:
-        name: ${{ env.project_name }}_${{ matrix.goarch }}
-        path: bin/*
+      - uses: actions/checkout@v7
+      - name: Build
+        id: build
+        uses: coalaura/build@v1
+        with:
+          os: windows
+          arch: ${{ matrix.goarch }}
+          optimization: compatible
+          generate: false
+          output: dist/goom-${{ matrix.goarch }}.exe
+          go-flags: |
+            -ldflags=-X main.Version=${{ github.ref_name }}
+      - name: Sign
+        id: sign
+        uses: coalaura/sign@v1
+        with:
+          path: ${{ steps.build.outputs.path }}
+          key: ${{ secrets.COALAURA_PFX }}
+          passphrase: ${{ secrets.COALAURA_PFX_PASSWORD }}
+          chain: |
+            https://wiese2.org/pki/issuing.pem
+            https://wiese2.org/pki/root.pem
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-goom-windows-${{ matrix.goarch }}
+          path: ${{ steps.sign.outputs.path }}
+          if-no-files-found: error
 
   release:
+    needs: [test, build]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
-    needs: build
-    runs-on: ubuntu-latest
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
-    - name: Download Artifacts
-      uses: actions/download-artifact@v8
-      with:
-        pattern: ${{ env.project_name }}_*
-        path: bin
-        merge-multiple: true
-
-    - name: Create GitHub Release
-      uses: softprops/action-gh-release@v2
-      with:
-        files: bin/*
-        name: "Release ${{ github.ref_name }}"
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: signed-goom-windows-*
+          path: dist
+          merge-multiple: true
+      - name: Checksum signed binaries
+        working-directory: dist
+        run: sha256sum -b goom-*.exe > SHA256SUMS
+      - uses: actions/attest@v4
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - uses: softprops/action-gh-release@v3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          files: |
+            dist/goom-amd64.exe
+            dist/goom-arm64.exe
+            dist/SHA256SUMS
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

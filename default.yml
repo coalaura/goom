@@ -1,8 +1,14 @@
-# GOOM Configuration File
-# 
-# Add exact process names or substrings of process names that GOOM should never kill.
-# Matching is case-insensitive.
+# GOOM checks for changes every second. Invalid settings pause monitoring.
+# Process names are matched as case-insensitive substrings.
+exclude: []
+# Example: exclude: ["gopls.exe", "dontkillme"]
 
-exclude:
-  # - "gopls.exe"
-  # - "dontkillme"
+dry_run: false
+headroom_mib: 2048
+headroom_percent: 5
+minimum_process_mib: 500
+pressure_samples: 4
+recovery_seconds: 3
+# Set to 0 to disable the sustained-growth bonus.
+rogue_percent: 60
+log_size_mib: 5

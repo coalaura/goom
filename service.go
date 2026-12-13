@@ -1,12 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"runtime/debug"
-	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -16,349 +17,260 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-var (
-	modwtsapi32 = windows.NewLazySystemDLL("wtsapi32.dll")
-	moduserenv  = windows.NewLazySystemDLL("userenv.dll")
-
-	procWTSGetActiveConsoleSessionId = modkernel32.NewProc("WTSGetActiveConsoleSessionId")
-	procWTSQueryUserToken            = modwtsapi32.NewProc("WTSQueryUserToken")
-	procGetUserProfileDirectoryW     = moduserenv.NewProc("GetUserProfileDirectoryW")
-)
-
 const (
-	serviceName  = "GoomService"
-	displayName  = "GOOM Memory Monitor"
-	description  = "Monitors system memory pressure and terminates runaway processes."
-	cmdsAccepted = svc.AcceptStop | svc.AcceptShutdown
+	serviceName    = "GoomService"
+	serviceDisplay = "GOOM Memory Monitor"
+	serviceACL     = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
 )
 
-type goomService struct{}
-
-type dynamicFileWriter struct {
-	path string
-	file *os.File
-	mu   sync.Mutex
+type handler struct {
+	dry bool
 }
 
-func (dfw *dynamicFileWriter) Write(p []byte) (n int, err error) {
-	dfw.mu.Lock()
-	defer dfw.mu.Unlock()
+func (service handler) Execute(_ []string, requests <-chan svc.ChangeRequest, updates chan<- svc.Status) (bool, uint32) {
+	updates <- svc.Status{State: svc.StartPending}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	if dfw.file == nil {
-		return len(p), nil
-	}
+	var changes atomic.Uint64
 
-	return dfw.file.Write(p)
-}
+	result := make(chan error, 1)
 
-func (dfw *dynamicFileWriter) Redirect(path string) {
-	dfw.mu.Lock()
-	defer dfw.mu.Unlock()
+	go func() {
+		result <- watch(ctx, &changes, true, service.dry)
+	}()
 
-	if path == dfw.path {
-		return
-	}
-
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
-	if err != nil {
-		return
-	}
-
-	if dfw.file != nil {
-		dfw.file.Close()
-	}
-
-	dfw.file = file
-	dfw.path = path
-}
-
-func (dfw *dynamicFileWriter) Close() error {
-	dfw.mu.Lock()
-	defer dfw.mu.Unlock()
-
-	if dfw.file != nil {
-		err := dfw.file.Close()
-
-		dfw.file = nil
-		dfw.path = ""
-
-		return err
-	}
-
-	return nil
-}
-
-func (m *goomService) Execute(args []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (ssec bool, errno uint32) {
-	changes <- svc.Status{State: svc.StartPending}
-
-	stopChan := make(chan struct{})
-
-	go runMonitorLoop(stopChan)
-
-	changes <- svc.Status{State: svc.Running, Accepts: cmdsAccepted}
-
-	for {
-		var breakOut bool
-
-		cr := <-r
-
-		switch cr.Cmd {
-		case svc.Interrogate:
-			changes <- cr.CurrentStatus
-		case svc.Stop, svc.Shutdown:
-			close(stopChan)
-
-			breakOut = true
-		default:
-		}
-
-		if breakOut {
-			break
-		}
-	}
-
-	changes <- svc.Status{State: svc.StopPending}
-
-	return
-}
-
-func runMonitorLoop(stopChan <-chan struct{}) {
-	debug.SetMemoryLimit(32 << 20)
-
-	initMySid()
-
-	dw := &dynamicFileWriter{}
-
-	updateActiveUser(dw)
-
-	startLogger(dw, false)
-
-	currentProcs = make([]procStats, 0, MaxProcs)
-	nextProcs = make([]procStats, 0, MaxProcs)
-
-	sendMsg(0, "GOOM service started. Monitoring memory pressure...")
-
-	ticker := time.NewTicker(Interval)
-	defer ticker.Stop()
+	status := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange}
+	updates <- status
 
 	for {
 		select {
-		case <-ticker.C:
-			updateActiveUser(dw)
+		case err := <-result:
+			if err != nil {
+				return true, 1
+			}
 
-			monitor()
-		case <-stopChan:
-			sendMsg(0, "GOOM service stopping...")
+			return false, 0
+		case request := <-requests:
+			switch request.Cmd {
+			case svc.Interrogate:
+				updates <- status
+			case svc.SessionChange:
+				changes.Add(1)
+			case svc.Stop, svc.Shutdown:
+				updates <- svc.Status{State: svc.StopPending, WaitHint: 10000}
+				cancel()
 
-			stopLogger()
-
-			dw.Close()
-
-			return
+				select {
+				case <-result:
+					return false, 0
+				case <-time.After(10 * time.Second):
+					return true, 2
+				}
+			}
 		}
 	}
 }
 
-func getActiveConsoleUser() (*windows.SID, string, error) {
-	r1, _, _ := syscall.SyscallN(procWTSGetActiveConsoleSessionId.Addr())
-	if r1 == 0xFFFFFFFF {
-		return nil, "", fmt.Errorf("no active console session")
-	}
-
-	sessionID := uint32(r1)
-
-	var token windows.Token
-
-	r1, _, errNo := syscall.SyscallN(procWTSQueryUserToken.Addr(), uintptr(sessionID), uintptr(unsafe.Pointer(&token)))
-	if r1 == 0 {
-		return nil, "", errNo
-	}
-
-	defer token.Close()
-
-	tokenUser, err := token.GetTokenUser()
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to get token user: %w", err)
-	}
-
-	sidCopy, err := tokenUser.User.Sid.Copy()
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to copy SID: %w", err)
-	}
-
-	var profileDir [512]uint16
-
-	size := uint32(len(profileDir))
-
-	r1, _, err = syscall.SyscallN(
-		procGetUserProfileDirectoryW.Addr(),
-		uintptr(token),
-		uintptr(unsafe.Pointer(&profileDir[0])),
-		uintptr(unsafe.Pointer(&size)),
-	)
-	if r1 == 0 {
-		return nil, "", err
-	}
-
-	homeDir := windows.UTF16ToString(profileDir[:size])
-
-	return sidCopy, homeDir, nil
-}
-
-func updateActiveUser(dw *dynamicFileWriter) {
-	sid, home, err := getActiveConsoleUser()
-	if err == nil {
-		mySid = sid
-
-		dw.Redirect(filepath.Join(home, "goom.log"))
-
-		loadConfig(home)
-	} else {
-		if globalTokenUser != nil {
-			mySid = globalTokenUser.User.Sid
-		}
-
-		home, err := os.UserHomeDir()
-		if err == nil {
-			dw.Redirect(filepath.Join(home, "goom.log"))
-
-			loadConfig(home)
-		}
-	}
-}
-
-func installService() error {
-	exepath, err := os.Executable()
+func manage(action string) error {
+	manager, err := mgr.Connect()
 	if err != nil {
 		return err
 	}
 
-	m, err := mgr.Connect()
-	if err != nil {
-		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-			return fmt.Errorf("access denied; please run this command from an elevated (Administrator) command prompt")
-		}
+	defer manager.Disconnect()
 
-		return err
-	}
-
-	defer m.Disconnect()
-
-	s, err := m.OpenService(serviceName)
-	if err == nil {
-		s.Close()
-
-		return fmt.Errorf("service %s already exists", serviceName)
-	}
-
-	s, err = m.CreateService(serviceName, exepath, mgr.Config{
-		DisplayName:  displayName,
-		Description:  description,
-		StartType:    mgr.StartAutomatic,
-		ErrorControl: mgr.ErrorNormal,
-	})
+	base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
 	if err != nil {
 		return err
 	}
 
-	defer s.Close()
+	dir := filepath.Join(base, "GOOM")
+	path := filepath.Join(dir, "goom.exe")
 
-	err = s.Start()
-	if err != nil {
-		return fmt.Errorf("service registered but failed to start immediately: %w", err)
-	}
-
-	return nil
-}
-
-func uninstallService() error {
-	m, err := mgr.Connect()
-	if err != nil {
-		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-			return fmt.Errorf("access denied; please run this command from an elevated (Administrator) command prompt")
-		}
-
+	service, err := manager.OpenService(serviceName)
+	if err != nil && (action != "--install" || !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST)) {
 		return err
 	}
 
-	defer m.Disconnect()
+	var config mgr.Config
 
-	s, err := m.OpenService(serviceName)
-	if err != nil {
-		return fmt.Errorf("service %s is not installed", serviceName)
-	}
+	if service != nil {
+		defer service.Close()
 
-	defer s.Close()
-
-	stopService(s)
-
-	err = s.Delete()
-	if err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func restartService() error {
-	m, err := mgr.Connect()
-	if err != nil {
-		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-			return fmt.Errorf("access denied; please run this command from an elevated (Administrator) command prompt")
-		}
-
-		return err
-	}
-
-	defer m.Disconnect()
-
-	s, err := m.OpenService(serviceName)
-	if err != nil {
-		return fmt.Errorf("service %s is not installed", serviceName)
-	}
-
-	defer s.Close()
-
-	status, err := s.Query()
-	if err != nil {
-		return fmt.Errorf("failed to query service status: %w", err)
-	}
-
-	if status.State != svc.Stopped {
-		err = stopService(s)
+		config, err = service.Config()
 		if err != nil {
-			return fmt.Errorf("failed to stop service: %w", err)
-		}
-	}
-
-	err = s.Start()
-	if err != nil {
-		return fmt.Errorf("failed to start service: %w", err)
-	}
-
-	return nil
-}
-
-func stopService(s *mgr.Service) error {
-	status, err := s.Control(svc.Stop)
-	if err != nil {
-		return err
-	}
-
-	timeout := time.Now().Add(10 * time.Second)
-
-	for status.State != svc.Stopped {
-		if time.Now().After(timeout) {
-			return fmt.Errorf("timeout waiting for service to stop")
+			return err
 		}
 
-		time.Sleep(300 * time.Millisecond)
+		if action == "--restart" && config.BinaryPathName != syscall.EscapeArg(path) {
+			return errors.New("run --install to migrate the legacy service first")
+		}
 
-		status, err = s.Query()
+		err = stopService(service)
 		if err != nil {
 			return err
 		}
 	}
 
+	if action == "--uninstall" {
+		err = service.Delete()
+		if err != nil || config.BinaryPathName != syscall.EscapeArg(path) {
+			return err
+		}
+
+		err = secureDirectory(dir, false)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+
+		if err != nil {
+			return err
+		}
+
+		err = os.Remove(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+
+		return os.Remove(dir)
+	}
+
+	err = secureDirectory(dir, action == "--install")
+	if err != nil {
+		return err
+	}
+
+	if action == "--install" {
+		err = copyExecutable(path)
+		if err != nil {
+			return err
+		}
+
+		config.StartType = mgr.StartAutomatic
+		config.DisplayName = serviceDisplay
+		config.ServiceStartName = "LocalSystem"
+
+		if service == nil {
+			service, err = manager.CreateService(serviceName, path, config)
+			if err != nil {
+				return err
+			}
+
+			defer service.Close()
+		} else {
+			config.BinaryPathName = syscall.EscapeArg(path)
+
+			err = service.UpdateConfig(config)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	return service.Start()
+}
+
+func stopService(service *mgr.Service) error {
+	status, err := service.Query()
+	if err != nil || status.State == svc.Stopped {
+		return err
+	}
+
+	if status.State != svc.StopPending {
+		_, err = service.Control(svc.Stop)
+		if err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
+			return err
+		}
+	}
+
+	deadline := time.Now().Add(20 * time.Second)
+
+	for time.Now().Before(deadline) {
+		status, err = service.Query()
+		if err != nil || status.State == svc.Stopped {
+			return err
+		}
+
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	return errors.New("service did not stop within 20 seconds")
+}
+
+func secureDirectory(dir string, create bool) error {
+	path, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+
+	descriptor, err := windows.SecurityDescriptorFromString(serviceACL)
+	if err != nil {
+		return err
+	}
+
+	if create {
+		attributes := windows.SecurityAttributes{SecurityDescriptor: descriptor}
+		attributes.Length = uint32(unsafe.Sizeof(attributes))
+
+		err = windows.CreateDirectory(path, &attributes)
+		if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return err
+		}
+	}
+
+	flags, err := windows.GetFileAttributes(path)
+	if err != nil {
+		return err
+	}
+
+	if flags&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || flags&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return fmt.Errorf("invalid service directory: %s", dir)
+	}
+
+	actual, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+
+	expected := descriptor.String()
+	if expected == "" || actual.String() != expected {
+		return fmt.Errorf("unexpected owner or permissions on %s", dir)
+	}
+
 	return nil
+}
+
+func copyExecutable(path string) error {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+
+	source, err := os.Open(executable)
+	if err != nil {
+		return err
+	}
+
+	defer source.Close()
+
+	file, err := os.CreateTemp(filepath.Dir(path), "goom-*.tmp")
+	if err != nil {
+		return err
+	}
+
+	defer os.Remove(file.Name())
+
+	_, err = io.Copy(file, source)
+	closeErr := file.Close()
+
+	if err != nil {
+		return err
+	}
+
+	if closeErr != nil {
+		return closeErr
+	}
+
+	return os.Rename(file.Name(), path)
 }
