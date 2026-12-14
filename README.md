@@ -1,4 +1,4 @@
-![banner](.github/banner.png)
+![goom](.github/banner.png)
 
 Linux has an OOM killer. When memory runs low, it picks a victim and ends it before the whole system goes down. Windows takes a different approach: it happily hands out memory it doesn't have, slows to a crawl, pages everything to disk and eventually just freezes or crashes; all while assuring every process that yes, there is plenty of memory available.
 
@@ -8,56 +8,21 @@ goom runs in the background and watches system commit memory. If Windows gets to
 
 *goom only targets processes owned by the current user in the monitored session.*
 
-## Behavior
+## Quick start
 
-- Sampling interval: 200 ms
-- Kill threshold: 4 consecutive samples with less than 5% of the commit limit or 2 GiB left, whichever is larger. On smaller systems, the 2 GiB part is capped at 10% of the commit limit.
-- Minimum process size to be eligible: 500 MiB of private commit
-- Rogue threshold: private commit above 60% of the machine's physical RAM size and sustained growth of at least 16 MiB/s. This measures how much memory the process has committed, not how much is currently in RAM.
-- Logs to `goom.log` in the user's home directory
-- Processes can be excluded from termination via `goom.yml` (see [Configuration](#configuration))
-
-goom scans processes about once a second normally and every 200 ms under pressure. Invalid samples or incomplete scans reset the count. Before killing a process, goom checks memory pressure again and verifies the process's creation time, owner, session, critical status and full executable name on the same handle it uses to terminate it.
-
-After asking Windows to kill a process, goom gives it 3 seconds to free up memory before counting fresh pressure samples. If the request fails, goom skips that process for 30 seconds. The log tells you whether Windows confirmed the process actually exited.
-
-The last thing you want when you're running out of memory is for your OOM killer to ask for more. goom reuses a 4 MiB snapshot buffer and two sets of up to 4,096 candidates each. If a snapshot won't fit, goom skips the decision rather than allocating a bigger buffer. Configuration and logging run on separate workers. If the 64-event log queue fills up, goom drops events and reports the count on a subsequent write.
-
-## Configuration
-
-On first run goom creates a `goom.yml` in the user's home directory (the same directory as `goom.log`). When running as a service, this is the home directory of the active logged-in console user.
-
-Use it to whitelist processes that goom should never kill:
-
-```yaml
-exclude:
-  - "gopls.exe"
-  - "dontkillme"
-```
-
-- Matching is **case-insensitive**.
-- Each entry is matched as a **substring** of the process name, so `"chrome"` excludes `chrome.exe` and any process whose name contains `chrome`.
-- goom checks for edits about once a second, so changes take effect without a restart. Unknown keys, invalid settings or an unreadable config pause monitoring until corrected. The file must contain one YAML document of at most 64 KiB.
-
-See [default.yml](default.yml) for all settings. Set `dry_run: true` to see what goom would kill without actually killing anything. `--dry-run` always overrides `dry_run: false`. Set `rogue_percent: 0` to disable the extra warning and priority for rogue processes.
-
-By default, goom keeps one previous log as `goom.log.1` once `goom.log` reaches 5 MiB. You can change that limit with `log_size_mib`. In console mode, goom also prints the log to your terminal.
-
-## Installation
-
-Download the AMD64 or ARM64 binary from [Releases](https://github.com/coalaura/goom/releases), rename it to `goom.exe`, and try it in PowerShell first:
+Download the AMD64 or ARM64 binary from [Releases](https://github.com/coalaura/goom/releases), rename it to `goom.exe` and try it in PowerShell:
 
 ```powershell
 .\goom.exe --dry-run
 ```
 
-Check the log and add any exclusions to `%USERPROFILE%\goom.yml` before running `goom.exe` without arguments. Killing a process can cost you unsaved work. Press Ctrl+C to stop goom. Use `--version` to print the build version.
+**Start with a dry run.** Terminating an application can cost you unsaved work. Check `%USERPROFILE%\goom.log` and [exclude important processes](#configuration) before enabling termination.
 
-### Running as a Windows Service
+Press Ctrl+C to stop. Run `.\goom.exe` to monitor from the console, or install the service to start automatically with Windows. Only one monitor can run at a time.
 
-goom can run as a background Windows Service. This is the recommended approach as it starts automatically with Windows and runs in the background without keeping a terminal window open.
+## Windows service
 
-Only one instance of goom can run at a time, so stop the console monitor first. To manage the service, open an elevated Command Prompt or PowerShell and run the downloaded executable:
+Stop the console monitor, then run the downloaded executable in PowerShell **as administrator**:
 
 ```powershell
 .\goom.exe --install    # Install or upgrade and start
@@ -65,9 +30,64 @@ Only one instance of goom can run at a time, so stop the console monitor first. 
 .\goom.exe --uninstall  # Stop and remove the service and installed copy
 ```
 
-`--install` copies goom to a protected `GOOM` directory under Program Files and configures `GoomService` to start automatically as LocalSystem. Use it to migrate older installations that ran directly from the download location. Uninstall leaves user settings and logs in place.
+`--install` copies goom to a protected `GOOM` directory under Program Files and registers `GoomService` as LocalSystem. It also migrates older installations that ran from the download location. To test the service in dry-run mode, set `dry_run: true` in `goom.yml` before installing.
 
-The service monitors the active local console session. It pauses if it cannot verify the user and resets its history when sessions change. It accesses each user's settings and logs with that user's token. To try the service without terminating processes, set `dry_run: true` in the relevant user's configuration before installing.
+The service monitors the active local console session and uses that user's account to access settings and logs. It resets its history when sessions change and suspends monitoring if it cannot verify the user.
+
+## System tray
+
+Hover over the icon for the current status. A green **G** means monitoring, gray bars mean paused or waiting, and an amber **!** means low commit headroom or an incomplete sample.
+
+Click or right-click the icon to open the menu:
+
+| Action | What it does |
+| --- | --- |
+| Open Logs | Opens your `goom.log` in Notepad. |
+| Mute / Enable Notifications | Toggles Windows popups for rapid memory growth, dry-run decisions and termination attempts. Logging continues. |
+| Pause / Resume Service | Suspends monitoring while keeping the tray available, or resumes with fresh samples. |
+| Uninstall & Quit | Asks for confirmation, then stops and removes the service. Your settings and logs are kept. |
+
+Service controls appear only in service mode and require administrator approval. When uninstalling from the tray, Windows removes the running uninstaller at the next reboot.
+
+The tray runs as the signed-in user. The service starts it automatically, restarts it if it exits unexpectedly and closes it on sign-out or service stop. In console mode, the tray closes with the monitor.
+
+## Configuration
+
+On first run, goom creates `%USERPROFILE%\goom.yml`. For example, to protect your editor and language server:
+
+```yaml
+exclude:
+  - "code.exe"
+  - "gopls.exe"
+```
+
+Exclusions match **case-insensitive substrings** of the executable name. For example, `chrome` matches `chrome.exe` and any other name containing `chrome`.
+
+goom checks for edits about once a second. Unknown keys, invalid settings or an unreadable file pause monitoring until corrected. The file must contain one YAML document of at most 64 KiB.
+
+See [default.yml](default.yml) for all settings. A few useful options:
+
+- `dry_run: true` logs what goom would terminate. The `--dry-run` flag always takes precedence.
+- `rogue_percent: 0` disables rapid-growth warnings and the extra priority for growing processes.
+- `log_size_mib: 5` rotates `goom.log` at 5 MiB, keeping one previous log as `goom.log.1`. Console mode also prints to the terminal.
+
+## How goom decides
+
+By default, goom samples memory every 200 ms. It acts only after **four consecutive low-headroom samples**. An invalid sample or incomplete scan resets the count.
+
+| Default | Rule |
+| --- | --- |
+| Low headroom | Less than 5% of the commit limit or 2 GiB remaining, whichever is larger. The 2 GiB threshold is capped at 10% of the limit. |
+| Eligible process | At least 500 MiB of private commit. |
+| Higher priority | Private commit above 60% of physical RAM and sustained growth of at least 16 MiB/s. Growth alone never triggers termination. |
+
+Private commit measures memory committed to a process, including memory outside physical RAM. goom scans processes about once a second normally and every 200 ms under pressure. Before acting, it rechecks pressure and verifies the process's creation time, owner, session, critical status and full executable name on the same handle used for termination.
+
+After a termination request, goom waits 3 seconds before counting fresh samples. If the request fails, it skips that process for 30 seconds. The log records whether Windows confirmed the exit.
+
+The last thing you want when you're running out of memory is for your OOM killer to ask for more. goom reuses a 4 MiB snapshot buffer and two sets of up to 4,096 candidates each. If a snapshot won't fit, goom skips the decision rather than allocating a bigger buffer.
+
+Configuration, logging and the tray run separately from sampling. If the 64-event log queue fills, goom reports dropped events on a subsequent write.
 
 ## Building
 
@@ -76,4 +96,5 @@ On Windows with Go 1.26.3 or later:
 ```powershell
 go test ./...
 go build -o goom.exe .
+.\goom.exe --version
 ```

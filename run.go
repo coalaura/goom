@@ -19,6 +19,7 @@ type runner struct {
 	nextCheck  time.Time
 	config     *Config
 	dryRun     bool
+	paused     bool
 	broken     bool
 }
 
@@ -84,6 +85,12 @@ func (run *runner) poll(ctx context.Context, now time.Time) error {
 		return err
 	}
 
+	if run.paused {
+		run.user.status.Store(statusServicePaused)
+
+		return nil
+	}
+
 	config := run.user.config.Load()
 	if config != run.config {
 		run.config = config
@@ -91,12 +98,17 @@ func (run *runner) poll(ctx context.Context, now time.Time) error {
 	}
 
 	if config == nil {
+		run.user.status.Store(statusPaused)
+
 		return nil
 	}
 
-	proc := run.monitor.tick(now, run.sample(), run.native, config)
+	sample := run.sample()
+	proc := run.monitor.tick(now, sample, run.native, config)
+	broken := run.monitor.lastSample.IsZero()
+	run.user.status.Store(monitorStatus(run.dryRun || config.DryRun, broken, sample.pressured(config)))
+
 	if proc == nil {
-		broken := run.monitor.lastSample.IsZero()
 		if broken && !run.broken {
 			run.user.log.send(event{message: "invalid or incomplete sample; pressure reset"})
 		}
@@ -110,7 +122,7 @@ func (run *runner) poll(ctx context.Context, now time.Time) error {
 
 	err = run.act(ctx, proc, &entry)
 	if err != nil {
-		entry.message = "action skipped or failed"
+		entry.notice = noticeFailed
 		entry.err = err
 	}
 
@@ -155,7 +167,7 @@ func (run *runner) act(ctx context.Context, proc *process, entry *event) error {
 	copy(entry.name[:], name)
 
 	if dry {
-		entry.message = "dry run: would terminate"
+		entry.notice = noticeDryRun
 
 		return nil
 	}
@@ -165,19 +177,21 @@ func (run *runner) act(ctx context.Context, proc *process, entry *event) error {
 		return err
 	}
 
-	entry.message = "termination requested; exit unconfirmed"
+	entry.notice = noticeRequested
 
 	status, waitErr := windows.WaitForSingleObject(handle, 50)
 	if waitErr != nil {
 		entry.err = waitErr
 	} else if status == windows.WAIT_OBJECT_0 {
-		entry.message = "termination requested; exit confirmed"
+		entry.notice = noticeConfirmed
 	}
 
 	return nil
 }
 
-func watch(ctx context.Context, changes *atomic.Uint64, service, dry bool) error {
+func watch(ctx context.Context, changes *atomic.Uint64, pause <-chan bool, dry bool) error {
+	service := pause != nil
+
 	name, err := windows.UTF16PtrFromString(`Global\GoomSingleInstanceMutex`)
 	if err != nil {
 		return err
@@ -212,6 +226,10 @@ func watch(ctx context.Context, changes *atomic.Uint64, service, dry bool) error
 		select {
 		case <-ctx.Done():
 			return nil
+		case paused := <-pause:
+			run.paused = paused
+			run.monitor.reset()
+			run.broken = false
 		case <-ticker.C:
 			err = run.poll(ctx, time.Now())
 			if err != nil && !service {

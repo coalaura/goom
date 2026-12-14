@@ -14,12 +14,14 @@ import (
 )
 
 type profile struct {
+	service bool
 	session uint32
 	sid     *windows.SID
 	token   windows.Token
 	path    string
 	log     logger
 	config  atomic.Pointer[Config]
+	status  atomic.Uint32
 	stop    chan struct{}
 	failed  atomic.Bool
 }
@@ -69,7 +71,21 @@ func (user *profile) run() {
 	})
 
 	user.log.send(event{message: "monitor started"})
+
+	// This separate goroutine runs with the process token, outside impersonation.
+	trayDone := make(chan struct{})
+
+	go func() {
+		defer close(trayDone)
+
+		superviseTray(user.stop, user.serveTray, func(err error) {
+			user.log.send(event{message: "tray unavailable; retrying", err: err})
+		})
+	}()
+
 	user.watch(root)
+	<-trayDone
+
 	user.log.send(event{message: "monitor stopped"})
 
 	close(user.log.events)
@@ -178,7 +194,7 @@ func openProfile(service bool) (*profile, error) {
 		return nil, errUnverified
 	}
 
-	user := &profile{sid: sid, stop: make(chan struct{})}
+	user := &profile{service: service, sid: sid, stop: make(chan struct{})}
 
 	var returned uint32
 
@@ -192,13 +208,14 @@ func openProfile(service bool) (*profile, error) {
 		return nil, err
 	}
 
-	err = windows.DuplicateTokenEx(token, windows.TOKEN_QUERY|windows.TOKEN_IMPERSONATE, nil, windows.SecurityImpersonation, windows.TokenImpersonation, &user.token)
+	err = windows.DuplicateTokenEx(token, windows.TOKEN_QUERY|windows.TOKEN_IMPERSONATE|windows.TOKEN_DUPLICATE, nil, windows.SecurityImpersonation, windows.TokenImpersonation, &user.token)
 	if err != nil {
 		return nil, err
 	}
 
 	user.log.console = !service
 	user.log.events = make(chan event, 64)
+	user.log.alerts = make(chan trayUpdate, 8)
 	user.log.limit.Store(5 * mib)
 
 	return user, nil

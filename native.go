@@ -235,7 +235,7 @@ func (system *native) stillActive() bool {
 }
 
 func (system *native) warn(proc *process) {
-	system.user.log.send(event{message: "rapid private commit growth", pid: proc.pid, private: proc.private})
+	system.user.log.send(event{notice: noticeGrowth, pid: proc.pid, private: proc.private})
 }
 
 func newNative(service bool) (*native, error) {

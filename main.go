@@ -25,6 +25,22 @@ func main() {
 }
 
 func execute(args []string) error {
+	if len(args) == 2 && args[0] == "--tray" {
+		return runTray(args[1])
+	}
+
+	if len(args) == 2 && args[0] == "--tray-action" {
+		switch args[1] {
+		case "--pause", "--resume", "--uninstall":
+			err := manage(args[1])
+			if err != nil {
+				showTrayError(0, err)
+			}
+
+			return err
+		}
+	}
+
 	var dry bool
 
 	if len(args) > 0 {
@@ -62,5 +78,5 @@ func execute(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 
-	return watch(ctx, new(atomic.Uint64), false, dry)
+	return watch(ctx, new(atomic.Uint64), nil, dry)
 }

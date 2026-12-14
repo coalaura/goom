@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -35,12 +37,13 @@ func (service handler) Execute(_ []string, requests <-chan svc.ChangeRequest, up
 	var changes atomic.Uint64
 
 	result := make(chan error, 1)
+	pause := make(chan bool)
 
 	go func() {
-		result <- watch(ctx, &changes, true, service.dry)
+		result <- watch(ctx, &changes, pause, service.dry)
 	}()
 
-	status := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange}
+	status := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange | svc.AcceptPauseAndContinue}
 	updates <- status
 
 	for {
@@ -57,6 +60,21 @@ func (service handler) Execute(_ []string, requests <-chan svc.ChangeRequest, up
 				updates <- status
 			case svc.SessionChange:
 				changes.Add(1)
+			case svc.Pause, svc.Continue:
+				// Synchronize with the sampling loop before acknowledging a pause.
+				select {
+				case pause <- request.Cmd == svc.Pause:
+				case <-result:
+					return true, 1
+				}
+
+				status.State = svc.Running
+
+				if request.Cmd == svc.Pause {
+					status.State = svc.Paused
+				}
+
+				updates <- status
 			case svc.Stop, svc.Shutdown:
 				updates <- svc.Status{State: svc.StopPending, WaitHint: 10000}
 				cancel()
@@ -98,6 +116,17 @@ func manage(action string) error {
 	if service != nil {
 		defer service.Close()
 
+		switch action {
+		case "--pause":
+			_, err = service.Control(svc.Pause)
+
+			return err
+		case "--resume":
+			_, err = service.Control(svc.Continue)
+
+			return err
+		}
+
 		config, err = service.Config()
 		if err != nil {
 			return err
@@ -126,6 +155,15 @@ func manage(action string) error {
 
 		if err != nil {
 			return err
+		}
+
+		executable, err := os.Executable()
+		if err != nil {
+			return err
+		}
+
+		if strings.EqualFold(executable, path) {
+			return removeRunningCopy(dir, path)
 		}
 
 		err = os.Remove(path)
@@ -169,6 +207,33 @@ func manage(action string) error {
 	}
 
 	return service.Start()
+}
+
+// Windows locks the running uninstaller. Retire it under a unique name so a
+// reinstall before the next reboot cannot be deleted by the pending cleanup.
+func removeRunningCopy(dir, path string) error {
+	retired := filepath.Join(dir, "goom-"+rand.Text()+".tmp")
+
+	err := os.Rename(path, retired)
+	if err != nil {
+		return err
+	}
+
+	targets := []string{retired, dir}
+
+	for _, target := range targets {
+		name, err := windows.UTF16PtrFromString(target)
+		if err != nil {
+			return err
+		}
+
+		err = windows.MoveFileEx(name, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func stopService(service *mgr.Service) error {

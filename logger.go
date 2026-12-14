@@ -16,6 +16,7 @@ const logName = "goom.log"
 type event struct {
 	when    time.Time
 	message string
+	notice  notice
 	pid     uint32
 	private uint64
 	name    [maxName + 1]uint16
@@ -25,6 +26,7 @@ type event struct {
 
 type logger struct {
 	events  chan event
+	alerts  chan trayUpdate
 	dropped atomic.Uint64
 	limit   atomic.Int64
 	console bool
@@ -33,11 +35,34 @@ type logger struct {
 func (log *logger) send(entry event) {
 	entry.when = time.Now()
 
+	if entry.notice != 0 {
+		entry.message = noticeMessages[entry.notice]
+
+		select {
+		case log.alerts <- trayUpdate{Notice: entry.notice, PID: entry.pid, MiB: entry.private / mib, Name: entry.name}:
+		default:
+		}
+	}
+
 	select {
 	case log.events <- entry:
 	default:
 		log.dropped.Add(1)
 	}
+}
+
+// Coalesce bursts into one popup per status update, preferring actions.
+func (log *logger) nextAlert() trayUpdate {
+	var update trayUpdate
+
+	for range len(log.alerts) {
+		alert := <-log.alerts
+		if update.Notice <= noticeGrowth || alert.Notice != noticeGrowth {
+			update = alert
+		}
+	}
+
+	return update
 }
 
 func (log *logger) run(root *os.Root) {
