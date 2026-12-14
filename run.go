@@ -188,6 +188,10 @@ func watch(ctx context.Context, changes *atomic.Uint64, service, dry bool) error
 		defer windows.CloseHandle(mutex)
 	}
 
+	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_ACCESS_DENIED) && mutexExists(name) {
+		return errors.New("already running")
+	}
+
 	if err != nil {
 		return err
 	}
@@ -215,4 +219,17 @@ func watch(ctx context.Context, changes *atomic.Uint64, service, dry bool) error
 			}
 		}
 	}
+}
+
+// CreateMutex requests full access, which a service-owned mutex can deny.
+// OpenMutex only looks up the name, so access denied here also indicates a match.
+func mutexExists(name *uint16) bool {
+	mutex, err := windows.OpenMutex(windows.SYNCHRONIZE, false, name)
+	if err != nil {
+		return errors.Is(err, windows.ERROR_ACCESS_DENIED)
+	}
+
+	windows.CloseHandle(mutex)
+
+	return true
 }
