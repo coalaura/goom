@@ -16,6 +16,7 @@ const (
 	snapshotBytes = 4 << 20
 	maxName       = 255
 	noSession     = ^uint32(0)
+	exitCodeOOM   = 0x474F4F4D // "GOOM"
 )
 
 // PERFORMANCE_INFORMATION contains page counts, followed by three DWORDs.
@@ -289,7 +290,7 @@ func consoleToken(session uint32, token *windows.Token) bool {
 }
 
 func terminate(handle windows.Handle, entry *event) error {
-	result, _, errno := syscall.SyscallN(terminateProcess.Addr(), uintptr(handle), 1)
+	result, _, errno := syscall.SyscallN(terminateProcess.Addr(), uintptr(handle), exitCodeOOM)
 	if result == 0 {
 		entry.code = errno
 

@@ -83,7 +83,9 @@ By default, goom samples memory every 200 ms. It acts only after **four consecut
 
 Private commit measures memory committed to a process, including memory outside physical RAM. goom scans processes about once a second normally and every 200 ms under pressure. Before acting, it rechecks pressure and verifies the process's creation time, owner, session, critical status and full executable name on the same handle used for termination.
 
-After a termination request, goom waits 3 seconds before counting fresh samples. If the request fails, it skips that process for 30 seconds. The log records whether Windows confirmed the exit.
+Processes terminated by goom exit with code `0x474F4F4D` (`GOOM` in ASCII, `1196379981` in decimal). The log records whether Windows confirmed the exit.
+
+After a termination request, goom waits 3 seconds before counting fresh samples. If the request fails, it skips that process for 30 seconds.
 
 The last thing you want when you're running out of memory is for your OOM killer to ask for more. goom reuses a 4 MiB snapshot buffer and two sets of up to 4,096 candidates each. If a snapshot won't fit, goom skips the decision rather than allocating a bigger buffer.
 

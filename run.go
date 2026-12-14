@@ -107,6 +107,7 @@ func (run *runner) poll(ctx context.Context, now time.Time) error {
 
 	sample := run.sample()
 	proc := run.monitor.tick(now, sample, run.native, config)
+
 	broken := run.monitor.lastSample.IsZero()
 	run.user.status.Store(monitorStatus(run.dryRun || config.DryRun, broken, sample.pressured(config)))
 
