@@ -42,7 +42,7 @@ type Monitor struct {
 type scanner interface {
 	snapshot([]process, uint64) ([]process, bool)
 	eligible(*process, *Config) bool
-	warn(*process)
+	warn(*process, *Config)
 }
 
 func (sample memory) valid() bool {
@@ -142,7 +142,7 @@ func (monitor *Monitor) track(source scanner, sample memory, config *Config, now
 		proc.observe(prior, monitor.lastScan, now, sample, config)
 
 		if proc.eligible && proc.rogue && (prior == nil || !prior.rogue) {
-			source.warn(proc)
+			source.warn(proc, config)
 		}
 	}
 

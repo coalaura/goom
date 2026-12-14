@@ -22,6 +22,7 @@ const (
 	nifIcon              = 2
 	nifTip               = 4
 	nifInfo              = 16
+	niifInfo             = 1
 	niifWarning          = 2
 	niifRespectQuietTime = 0x80
 )
@@ -138,6 +139,11 @@ func (ui *tray) poll() bool {
 		if title != "" {
 			ui.icon.flags = nifInfo
 			ui.icon.infoFlags = niifWarning | niifRespectQuietTime
+
+			if ui.update.Notice == noticeConfirmed || ui.update.Notice == noticeDryRun {
+				ui.icon.infoFlags = niifInfo | niifRespectQuietTime
+			}
+
 			copyText(ui.icon.title[:], title)
 			copyText(ui.icon.info[:], body)
 			ui.notify(nimModify)

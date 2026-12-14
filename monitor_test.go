@@ -27,7 +27,7 @@ func (source *testScanner) eligible(*process, *Config) bool {
 	return !source.denied
 }
 
-func (source *testScanner) warn(*process) {
+func (source *testScanner) warn(*process, *Config) {
 	source.warnings++
 }
 

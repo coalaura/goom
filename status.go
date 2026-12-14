@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -51,30 +52,54 @@ func (update *trayUpdate) bytes() []byte {
 }
 
 func (update *trayUpdate) popup() (string, string) {
-	var title string
+	var (
+		title   string
+		message string
+	)
 
 	switch update.Notice {
 	case noticeGrowth:
-		title = "Rapid memory growth"
+		title = "goom: High memory use"
+		message = "Memory use is rising quickly for %s."
 	case noticeFailed:
-		title = "Action skipped or failed"
+		title = "goom: Low memory"
+		message = "goom didn't close %s. Check the log for details."
 	case noticeDryRun:
-		title = "Dry run: would terminate"
+		title = "goom: Dry run - no apps closed"
+		message = "goom would have closed %s to free up memory."
 	case noticeRequested:
-		title = "Termination requested; exit unconfirmed"
+		title = "goom: Windows is low on memory"
+		message = "goom asked Windows to close %s. It may still be running."
 	case noticeConfirmed:
-		title = "Process exited after termination request"
+		title = "goom: Windows was low on memory"
+		message = "goom closed %s to free up memory."
 	default:
 		return "", ""
 	}
 
-	body := fmt.Sprintf("PID %d, %d MiB private commit", update.PID, update.MiB)
-
-	if update.Name[0] != 0 {
-		body += "\n" + windows.UTF16ToString(update.Name[:])
+	name := windows.UTF16ToString(update.Name[:])
+	if name == "" {
+		name = "an app"
+	} else if update.Name[120] != 0 {
+		// A rune can take two of the balloon's 255 UTF-16 code units.
+		name = fmt.Sprintf("%.60s...", name)
 	}
 
-	return "goom: " + title, body
+	var body strings.Builder
+
+	body.Grow(len(message) + len(name) + 56)
+
+	fmt.Fprintf(&body, message, name)
+
+	if update.MiB >= 1024 {
+		fmt.Fprintf(&body, "\nMemory use: %.1f GiB", float64(update.MiB)/1024)
+	} else {
+		fmt.Fprintf(&body, "\nMemory use: %d MiB", update.MiB)
+	}
+
+	fmt.Fprintf(&body, "  |  PID %d", update.PID)
+
+	return title, body.String()
 }
 
 func monitorStatus(dry, broken, pressured bool) uint32 {

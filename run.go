@@ -162,11 +162,11 @@ func (run *runner) act(ctx context.Context, proc *process, entry *event) error {
 		return errChanged
 	}
 
+	copy(entry.name[:], name)
+
 	if run.config != run.user.config.Load() || !run.sample().pressured(run.config) || ctx.Err() != nil {
 		return errUnverified
 	}
-
-	copy(entry.name[:], name)
 
 	if dry {
 		entry.notice = noticeDryRun

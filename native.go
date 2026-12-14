@@ -114,15 +114,20 @@ func (system *native) snapshot(dst []process, minimum uint64) ([]process, bool) 
 }
 
 func (system *native) eligible(proc *process, config *Config) bool {
-	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, proc.pid)
-	if err != nil {
-		return false
-	}
-
-	_, err = system.verify(handle, proc, config)
-	windows.CloseHandle(handle)
+	_, err := system.verifiedName(proc, config)
 
 	return err == nil
+}
+
+func (system *native) verifiedName(proc *process, config *Config) ([]uint16, error) {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, proc.pid)
+	if err != nil {
+		return nil, err
+	}
+
+	defer windows.CloseHandle(handle)
+
+	return system.verify(handle, proc, config)
 }
 
 func (system *native) verify(handle windows.Handle, proc *process, config *Config) ([]uint16, error) {
@@ -234,8 +239,13 @@ func (system *native) stillActive() bool {
 	return match
 }
 
-func (system *native) warn(proc *process) {
-	system.user.log.send(event{notice: noticeGrowth, pid: proc.pid, private: proc.private})
+func (system *native) warn(proc *process, config *Config) {
+	entry := event{notice: noticeGrowth, pid: proc.pid, private: proc.private}
+
+	name, _ := system.verifiedName(proc, config)
+	copy(entry.name[:], name)
+
+	system.user.log.send(entry)
 }
 
 func newNative(service bool) (*native, error) {
