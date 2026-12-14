@@ -44,7 +44,7 @@ func main() {
 
 		currentGiB := float64(allocated.Load()) / (1 << 30)
 
-		fmt.Printf("exited after allocating %.2f/%d GiB in %s\n", currentGiB, time.Since(started))
+		fmt.Printf("exited after allocating %.2f/%d GiB in %s\n", currentGiB, targetGiB, time.Since(started))
 	}()
 
 	for worker := range workers {

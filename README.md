@@ -18,11 +18,13 @@ Download the AMD64 or ARM64 binary from [Releases](https://github.com/coalaura/g
 
 **Start with a dry run.** Terminating an application can cost you unsaved work. Check `%USERPROFILE%\goom.log` and [exclude important processes](#configuration) before enabling termination.
 
-Press Ctrl+C to stop. Run `.\goom.exe` to monitor from the console, or install the service to start automatically with Windows. Only one monitor can run at a time.
+Press Ctrl+C to stop. Use `.\goom.exe --console` to monitor from the console, or install the service to start automatically with Windows. Only one monitor can run at a time.
+
+Double-click `goom.exe` to open the dashboard. It shows the service status, system commit usage and the latest 200 log entries as they arrive. You can install, start, pause, resume or uninstall the service, open the log and mute notifications. Closing the dashboard leaves the service running.
 
 ## Windows service
 
-Stop the console monitor, then run the downloaded executable in PowerShell **as administrator**:
+Stop the console monitor, then select **Install** in the dashboard or run the downloaded executable in PowerShell **as administrator**:
 
 ```powershell
 .\goom.exe --install    # Install or upgrade and start
@@ -30,7 +32,7 @@ Stop the console monitor, then run the downloaded executable in PowerShell **as 
 .\goom.exe --uninstall  # Stop and remove the service and installed copy
 ```
 
-`--install` copies goom to a protected `GOOM` directory under Program Files and registers `GoomService` as LocalSystem. It also migrates older installations that ran from the download location. To test the service in dry-run mode, set `dry_run: true` in `goom.yml` before installing.
+`--install` copies goom to a protected `GOOM` directory under Program Files and registers `GoomService` as LocalSystem. It also migrates older installations that ran from the download location. To upgrade, close the dashboard and run `--install` from the new download. To test the service in dry-run mode, set `dry_run: true` in `goom.yml` before installing.
 
 The service monitors the active local console session and uses that user's account to access settings and logs. It resets its history when sessions change and suspends monitoring if it cannot verify the user.
 
@@ -38,16 +40,16 @@ The service monitors the active local console session and uses that user's accou
 
 Hover over the icon for the current status. A green **G** means monitoring, gray bars mean paused or waiting, and an amber **!** means low commit headroom or an incomplete sample.
 
-Click or right-click the icon to open the menu:
+Click the icon to open the dashboard. Right-click for these shortcuts:
 
 | Action | What it does |
 | --- | --- |
-| Open Logs | Opens your `goom.log` in Notepad. |
-| Mute / Enable Notifications | Toggles Windows popups for rapid memory growth, dry-run decisions and termination attempts. Logging continues. |
+| Open Logs | Opens `goom.log` in your default app for `.log` files. |
+| Mute / Enable Notifications | Toggles Windows popups for rapid memory growth, dry-run decisions and termination attempts. This setting is saved per user. Logging continues. |
 | Pause / Resume Service | Suspends monitoring while keeping the tray available, or resumes with fresh samples. |
 | Uninstall & Quit | Asks for confirmation, then stops and removes the service. Your settings and logs are kept. |
 
-Service controls appear only in service mode. You can pause and resume from the tray without administrator approval. Uninstalling still requires it, and Windows removes the running uninstaller at the next reboot.
+Service controls appear in the tray only in service mode. You can pause and resume from the tray or dashboard without administrator approval. Installing, starting and uninstalling require it.
 
 The tray runs as the signed-in user. The service starts it automatically, restarts it if it exits unexpectedly and closes it on sign-out or service stop. In console mode, the tray closes with the monitor.
 
@@ -97,6 +99,6 @@ On Windows with Go 1.26.3 or later:
 
 ```powershell
 go test ./...
-go build -o goom.exe .
+go build -ldflags="-H=windowsgui -X gioui.org/app.ID=GoomDashboard" -o goom.exe .
 .\goom.exe --version
 ```

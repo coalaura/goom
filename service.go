@@ -131,6 +131,19 @@ func manage(action string) error {
 
 	defer manager.Disconnect()
 
+	if action == "--start" {
+		name, _ := windows.UTF16PtrFromString(serviceName)
+
+		handle, err := windows.OpenService(manager.Handle, name, windows.SERVICE_START)
+		if err != nil {
+			return err
+		}
+
+		defer windows.CloseServiceHandle(handle)
+
+		return windows.StartService(handle, 0, nil)
+	}
+
 	base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
 	if err != nil {
 		return err

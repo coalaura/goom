@@ -8,16 +8,12 @@ import (
 	"time"
 	"unsafe"
 
+	"goom/internal/tray"
+
 	"golang.org/x/sys/windows"
 )
 
-const (
-	trayPipePrefix        = `\\.\pipe\goom-tray-`
-	trayAccess            = windows.FILE_GENERIC_READ | windows.FILE_WRITE_ATTRIBUTES | windows.FILE_WRITE_DATA
-	jobListAttribute      = 0x0002000d // PROC_THREAD_ATTRIBUTE_JOB_LIST, Windows 10+
-	trayPause        byte = 1
-	trayResume       byte = 2
-)
+const jobListAttribute = 0x0002000d // PROC_THREAD_ATTRIBUTE_JOB_LIST, Windows 10+
 
 type trayChild struct {
 	job       windows.Handle
@@ -54,7 +50,7 @@ func (user *profile) serveTray() error {
 	deadline := time.Now().Add(15 * time.Second)
 
 	var (
-		update     trayUpdate
+		update     tray.Update
 		written    uint32
 		nextUpdate time.Time
 		command    [1]byte
@@ -110,10 +106,10 @@ func (user *profile) serveTray() error {
 			update.Status = user.status.Load()
 
 			if user.service {
-				update.Status |= statusService
+				update.Status |= tray.Service
 			}
 
-			err = windows.WriteFile(pipe, update.bytes(), &written, nil)
+			err = windows.WriteFile(pipe, update.Bytes(), &written, nil)
 			if err != nil {
 				return err
 			}
@@ -139,12 +135,12 @@ func (user *profile) readTrayRequest(pipe windows.Handle, command *[1]byte) erro
 		return err
 	}
 
-	if read != 1 || command[0] != trayPause && command[0] != trayResume {
+	if read != 1 || command[0] != tray.Pause && command[0] != tray.Resume {
 		return windows.ERROR_INVALID_DATA
 	}
 
 	select {
-	case user.tray <- trayRequest{user: user, paused: command[0] == trayPause}:
+	case user.tray <- trayRequest{user: user, paused: command[0] == tray.Pause}:
 	case <-user.stop:
 	}
 
@@ -289,13 +285,13 @@ func newTrayPipe(token windows.Token, key string) (windows.Handle, error) {
 		return 0, errUnverified
 	}
 
-	name, err := windows.UTF16PtrFromString(trayPipePrefix + key)
+	name, err := windows.UTF16PtrFromString(tray.PipePrefix + key)
 	if err != nil {
 		return 0, err
 	}
 
 	// WRITE_DATA permits commands without granting GENERIC_WRITE's pipe creation right.
-	acl := fmt.Sprintf("D:P(A;;GA;;;SY)(A;;0x%x;;;%s)", trayAccess, logon.String())
+	acl := fmt.Sprintf("D:P(A;;GA;;;SY)(A;;0x%x;;;%s)", tray.Access, logon.String())
 
 	descriptor, err := windows.SecurityDescriptorFromString(acl)
 	if err != nil {

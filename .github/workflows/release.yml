@@ -40,7 +40,7 @@ jobs:
           generate: false
           output: dist/goom-${{ matrix.goarch }}.exe
           go-flags: |
-            -ldflags=-X main.Version=${{ github.ref_name }}
+            -ldflags=-H=windowsgui -X gioui.org/app.ID=GoomDashboard -X main.Version=${{ github.ref_name }}
       - name: Sign
         id: sign
         uses: coalaura/sign@v1

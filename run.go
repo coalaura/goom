@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"goom/internal/tray"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -88,7 +90,7 @@ func (run *runner) poll(ctx context.Context, now time.Time) error {
 	}
 
 	if run.paused {
-		run.user.status.Store(statusServicePaused)
+		run.user.status.Store(tray.ServicePaused)
 
 		return nil
 	}
@@ -100,7 +102,7 @@ func (run *runner) poll(ctx context.Context, now time.Time) error {
 	}
 
 	if config == nil {
-		run.user.status.Store(statusPaused)
+		run.user.status.Store(tray.Paused)
 
 		return nil
 	}
@@ -109,7 +111,7 @@ func (run *runner) poll(ctx context.Context, now time.Time) error {
 	proc := run.monitor.tick(now, sample, run.native, config)
 
 	broken := run.monitor.lastSample.IsZero()
-	run.user.status.Store(monitorStatus(run.dryRun || config.DryRun, broken, sample.pressured(config)))
+	run.user.status.Store(tray.MonitorStatus(run.dryRun || config.DryRun, broken, sample.pressured(config)))
 
 	if proc == nil {
 		if broken && !run.broken {
@@ -125,7 +127,7 @@ func (run *runner) poll(ctx context.Context, now time.Time) error {
 
 	err = run.act(ctx, proc, &entry)
 	if err != nil {
-		entry.notice = noticeFailed
+		entry.notice = tray.Failed
 		entry.err = err
 	}
 
@@ -170,7 +172,7 @@ func (run *runner) act(ctx context.Context, proc *process, entry *event) error {
 	}
 
 	if dry {
-		entry.notice = noticeDryRun
+		entry.notice = tray.DryRun
 
 		return nil
 	}
@@ -180,13 +182,13 @@ func (run *runner) act(ctx context.Context, proc *process, entry *event) error {
 		return err
 	}
 
-	entry.notice = noticeRequested
+	entry.notice = tray.Requested
 
 	status, waitErr := windows.WaitForSingleObject(handle, 50)
 	if waitErr != nil {
 		entry.err = waitErr
 	} else if status == windows.WAIT_OBJECT_0 {
-		entry.notice = noticeConfirmed
+		entry.notice = tray.Confirmed
 	}
 
 	return nil

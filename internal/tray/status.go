@@ -1,4 +1,4 @@
-package main
+package tray
 
 import (
 	"fmt"
@@ -10,67 +10,79 @@ import (
 
 const (
 	statusOffline uint32 = iota
-	statusPaused
+	Paused
 	statusWatching
 	statusPressure
 	statusInvalid
-	statusServicePaused
-	statusDry     uint32 = 1 << 8
-	statusService uint32 = 1 << 9
+	ServicePaused
+	statusDry uint32 = 1 << 8
+	Service   uint32 = 1 << 9
 )
 
 const (
-	noticeGrowth notice = iota + 1
-	noticeFailed
-	noticeDryRun
-	noticeRequested
-	noticeConfirmed
+	Growth Notice = iota + 1
+	Failed
+	DryRun
+	Requested
+	Confirmed
 )
 
-type notice uint32
+const (
+	MaxName         = 255
+	PipePrefix      = `\\.\pipe\goom-tray-`
+	Access          = windows.FILE_GENERIC_READ | windows.FILE_WRITE_ATTRIBUTES | windows.FILE_WRITE_DATA
+	Pause      byte = 1
+	Resume     byte = 2
+)
+
+type Notice uint32
 
 // Fixed-width, pointer-free message shared by the monitor and its child.
-type trayUpdate struct {
+type Update struct {
 	MiB    uint64
 	PID    uint32
-	Notice notice
+	Notice Notice
 	Status uint32
-	Name   [maxName + 1]uint16
+	Name   [MaxName + 1]uint16
 	_      uint32
 }
 
 var noticeMessages = [...]string{
-	noticeGrowth:    "rapid private commit growth",
-	noticeFailed:    "action skipped or failed",
-	noticeDryRun:    "dry run: would terminate",
-	noticeRequested: "termination requested; exit unconfirmed",
-	noticeConfirmed: "termination requested; exit confirmed",
+	Growth:    "rapid private commit growth",
+	Failed:    "action skipped or failed",
+	DryRun:    "dry run: would terminate",
+	Requested: "termination requested; exit unconfirmed",
+	Confirmed: "termination requested; exit confirmed",
 }
 
-func (update *trayUpdate) bytes() []byte {
+func (notice Notice) Message() string {
+	return noticeMessages[notice]
+}
+
+func (update *Update) Bytes() []byte {
 	return unsafe.Slice((*byte)(unsafe.Pointer(update)), unsafe.Sizeof(*update))
 }
 
-func (update *trayUpdate) popup() (string, string) {
+func (update *Update) popup() (string, string) {
 	var (
 		title   string
 		message string
 	)
 
 	switch update.Notice {
-	case noticeGrowth:
+	case Growth:
 		title = "goom: High memory use"
 		message = "Memory use is rising quickly for %s."
-	case noticeFailed:
+	case Failed:
 		title = "goom: Low memory"
 		message = "goom didn't close %s. Check the log for details."
-	case noticeDryRun:
+	case DryRun:
 		title = "goom: Dry run - no apps closed"
 		message = "goom would have closed %s to free up memory."
-	case noticeRequested:
+	case Requested:
 		title = "goom: Windows is low on memory"
 		message = "goom asked Windows to close %s. It may still be running."
-	case noticeConfirmed:
+	case Confirmed:
 		title = "goom: Windows was low on memory"
 		message = "goom closed %s to free up memory."
 	default:
@@ -102,7 +114,7 @@ func (update *trayUpdate) popup() (string, string) {
 	return title, body.String()
 }
 
-func monitorStatus(dry, broken, pressured bool) uint32 {
+func MonitorStatus(dry, broken, pressured bool) uint32 {
 	status := statusWatching
 
 	if broken {
@@ -121,10 +133,10 @@ func monitorStatus(dry, broken, pressured bool) uint32 {
 func statusText(status uint32) string {
 	var text string
 
-	switch status &^ (statusDry | statusService) {
-	case statusServicePaused:
+	switch status &^ (statusDry | Service) {
+	case ServicePaused:
 		return "Service paused"
-	case statusPaused:
+	case Paused:
 		return "Paused - check goom.yml"
 	case statusWatching:
 		text = "Monitoring"

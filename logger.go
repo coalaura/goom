@@ -8,15 +8,18 @@ import (
 	"syscall"
 	"time"
 
+	"goom/internal/desktop"
+	"goom/internal/tray"
+
 	"golang.org/x/sys/windows"
 )
 
-const logName = "goom.log"
+const logName = desktop.LogName
 
 type event struct {
 	when    time.Time
 	message string
-	notice  notice
+	notice  tray.Notice
 	pid     uint32
 	private uint64
 	name    [maxName + 1]uint16
@@ -26,7 +29,7 @@ type event struct {
 
 type logger struct {
 	events  chan event
-	alerts  chan trayUpdate
+	alerts  chan tray.Update
 	dropped atomic.Uint64
 	limit   atomic.Int64
 	console bool
@@ -36,10 +39,10 @@ func (log *logger) send(entry event) {
 	entry.when = time.Now()
 
 	if entry.notice != 0 {
-		entry.message = noticeMessages[entry.notice]
+		entry.message = entry.notice.Message()
 
 		select {
-		case log.alerts <- trayUpdate{Notice: entry.notice, PID: entry.pid, MiB: entry.private / mib, Name: entry.name}:
+		case log.alerts <- tray.Update{Notice: entry.notice, PID: entry.pid, MiB: entry.private / mib, Name: entry.name}:
 		default:
 		}
 	}
@@ -52,12 +55,12 @@ func (log *logger) send(entry event) {
 }
 
 // Coalesce bursts into one popup per status update, preferring actions.
-func (log *logger) nextAlert() trayUpdate {
-	var update trayUpdate
+func (log *logger) nextAlert() tray.Update {
+	var update tray.Update
 
 	for range len(log.alerts) {
 		alert := <-log.alerts
-		if update.Notice <= noticeGrowth || alert.Notice != noticeGrowth {
+		if update.Notice <= tray.Growth || alert.Notice != tray.Growth {
 			update = alert
 		}
 	}

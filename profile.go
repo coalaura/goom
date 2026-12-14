@@ -10,6 +10,8 @@ import (
 	"time"
 	"unsafe"
 
+	"goom/internal/tray"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -216,7 +218,7 @@ func openProfile(service bool) (*profile, error) {
 
 	user.log.console = !service
 	user.log.events = make(chan event, 64)
-	user.log.alerts = make(chan trayUpdate, 8)
+	user.log.alerts = make(chan tray.Update, 8)
 	user.log.limit.Store(5 * mib)
 
 	return user, nil

@@ -1,9 +1,11 @@
-package main
+package tray
 
 import (
 	"errors"
 	"runtime"
 	"unsafe"
+
+	"goom/internal/desktop"
 
 	"golang.org/x/sys/windows"
 )
@@ -14,6 +16,7 @@ const (
 	wmClick      = 0x0202 // WM_LBUTTONUP
 	wmRightClick = 0x0205 // WM_RBUTTONUP
 	wmTray       = 0x8001
+	iconCount    = 3
 
 	nimAdd               = 0
 	nimModify            = 1
@@ -69,7 +72,7 @@ type tray struct {
 	icons          [iconCount]uintptr
 	status         uint32
 	icon           notifyIconData
-	update         trayUpdate
+	update         Update
 }
 
 var (
@@ -92,8 +95,12 @@ func (ui *tray) windowProc(window, message, wparam, lparam uintptr) uintptr {
 		if !ui.poll() {
 			destroyWindow.Call(window)
 		}
+	case wmControl:
+		return ui.control(wparam)
 	case wmTray:
-		if (lparam == wmClick || lparam == wmRightClick) && !ui.menuOpen {
+		if lparam == wmClick {
+			desktop.ShowError(window, desktop.OpenDashboard())
+		} else if lparam == wmRightClick && !ui.menuOpen {
 			ui.menuOpen = true
 			ui.menu()
 			ui.menuOpen = false
@@ -116,7 +123,7 @@ func (ui *tray) windowProc(window, message, wparam, lparam uintptr) uintptr {
 func (ui *tray) poll() bool {
 	var read uint32
 
-	err := windows.ReadFile(ui.pipe, ui.update.bytes(), &read, nil)
+	err := windows.ReadFile(ui.pipe, ui.update.Bytes(), &read, nil)
 	if errors.Is(err, windows.ERROR_NO_DATA) {
 		if !ui.visible {
 			ui.show()
@@ -140,12 +147,13 @@ func (ui *tray) poll() bool {
 			ui.icon.flags = nifInfo
 			ui.icon.infoFlags = niifWarning | niifRespectQuietTime
 
-			if ui.update.Notice == noticeConfirmed || ui.update.Notice == noticeDryRun {
+			if ui.update.Notice == Confirmed || ui.update.Notice == DryRun {
 				ui.icon.infoFlags = niifInfo | niifRespectQuietTime
 			}
 
 			copyText(ui.icon.title[:], title)
 			copyText(ui.icon.info[:], body)
+
 			ui.notify(nimModify)
 		}
 	}
@@ -182,12 +190,12 @@ func (ui *tray) notify(operation uintptr) bool {
 }
 
 func openTrayPipe(key string) (windows.Handle, error) {
-	name, err := windows.UTF16PtrFromString(trayPipePrefix + key)
+	name, err := windows.UTF16PtrFromString(PipePrefix + key)
 	if err != nil {
 		return 0, err
 	}
 
-	pipe, err := windows.CreateFile(name, trayAccess, 0, nil, windows.OPEN_EXISTING, windows.SECURITY_SQOS_PRESENT|windows.SECURITY_ANONYMOUS, 0)
+	pipe, err := windows.CreateFile(name, Access, 0, nil, windows.OPEN_EXISTING, windows.SECURITY_SQOS_PRESENT|windows.SECURITY_ANONYMOUS, 0)
 	if err != nil {
 		return 0, err
 	}
@@ -204,7 +212,18 @@ func openTrayPipe(key string) (windows.Handle, error) {
 	return pipe, nil
 }
 
-func runTray(key string) error {
+func (ui *tray) statusIcon() uintptr {
+	switch ui.status &^ (statusDry | Service) {
+	case statusWatching:
+		return ui.icons[0]
+	case statusPressure, statusInvalid:
+		return ui.icons[2]
+	default:
+		return ui.icons[1]
+	}
+}
+
+func Run(key string) error {
 	pipe, err := openTrayPipe(key)
 	if err != nil {
 		return err
@@ -215,18 +234,7 @@ func runTray(key string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	ui := &tray{pipe: pipe, status: statusOffline}
-
-	for index := range ui.icons {
-		icon, err := makeTrayIcon(index)
-		if err != nil {
-			return err
-		}
-
-		defer destroyIcon.Call(icon)
-
-		ui.icons[index] = icon
-	}
+	ui := &tray{pipe: pipe, status: statusOffline, muted: desktop.Muted()}
 
 	created, err := windows.UTF16PtrFromString("TaskbarCreated")
 	if err != nil {
@@ -245,12 +253,19 @@ func runTray(key string) error {
 		return err
 	}
 
-	className, err := windows.UTF16PtrFromString("GoomTray")
+	className, err := windows.UTF16PtrFromString(trayClass)
 	if err != nil {
 		return err
 	}
 
 	class := windowClass{instance: uintptr(instance), name: className, callback: windows.NewCallback(ui.windowProc)}
+
+	for index := range ui.icons {
+		ui.icons[index], err = desktop.TrayIcon(class.instance, uintptr(index+1))
+		if err != nil {
+			return err
+		}
+	}
 
 	atom, _, err := registerClass.Call(uintptr(unsafe.Pointer(&class)))
 	if atom == 0 {

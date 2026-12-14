@@ -9,12 +9,14 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
+	"goom/internal/tray"
+
 	"golang.org/x/sys/windows"
 )
 
 const (
 	snapshotBytes = 4 << 20
-	maxName       = 255
+	maxName       = tray.MaxName
 	noSession     = ^uint32(0)
 	exitCodeOOM   = 0x474F4F4D // "GOOM"
 )
@@ -28,7 +30,7 @@ type performanceInfo struct {
 }
 
 type native struct {
-	stats                             performanceInfo
+	performanceInfo
 	buffer                            []byte
 	self                              uint32
 	service                           bool
@@ -59,8 +61,7 @@ var (
 	errChanged    = errors.New("identity, settings or pressure changed")
 )
 
-func (system *native) sample() memory {
-	stats := &system.stats
+func (stats *performanceInfo) sample() memory {
 	stats.size = uint32(unsafe.Sizeof(*stats))
 
 	result, _, _ := syscall.SyscallN(performance.Addr(), uintptr(unsafe.Pointer(stats)), uintptr(stats.size))
@@ -241,7 +242,7 @@ func (system *native) stillActive() bool {
 }
 
 func (system *native) warn(proc *process, config *Config) {
-	entry := event{notice: noticeGrowth, pid: proc.pid, private: proc.private}
+	entry := event{notice: tray.Growth, pid: proc.pid, private: proc.private}
 
 	name, _ := system.verifiedName(proc, config)
 	copy(entry.name[:], name)
