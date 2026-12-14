@@ -22,6 +22,10 @@ Press Ctrl+C to stop. Use `.\goom.exe --console` to monitor from the console, or
 
 Double-click `goom.exe` to open the dashboard. It shows the service status, system commit usage and the latest 200 log entries as they arrive. You can install, start, pause, resume or uninstall the service, open the log and mute notifications. Closing the dashboard leaves the service running.
 
+| Light mode | Dark mode |
+| --- | --- |
+| ![goom dashboard in light mode showing 54% commit usage and recent activity](.github/dashboard-light.png) | ![The same dashboard in dark mode](.github/dashboard-dark.png) |
+
 ## Windows service
 
 Stop the console monitor, then select **Install** in the dashboard or run the downloaded executable in PowerShell **as administrator**:
