@@ -1,90 +1,17 @@
 diff --git a/vendor/gioui.org/app/internal/windows/windows.go b/vendor/gioui.org/app/internal/windows/windows.go
-index 9564907..b8a6aca 100644
 --- a/vendor/gioui.org/app/internal/windows/windows.go
 +++ b/vendor/gioui.org/app/internal/windows/windows.go
-@@ -7,6 +7,7 @@ package windows
- import (
- 	"fmt"
- 	"runtime"
-+	"sync"
- 	"time"
- 	"unicode/utf16"
- 	"unsafe"
-@@ -469,7 +470,7 @@ var (
- 	_GetWindowPlacement           = user32.NewProc("GetWindowPlacement")
- 	_LoadCursor                   = user32.NewProc("LoadCursorW")
- 	_LoadImage                    = user32.NewProc("LoadImageW")
--	_MonitorFromPoint             = user32.NewProc("MonitorFromPoint")
-+	_MonitorFromWindow            = user32.NewProc("MonitorFromWindow")
+@@ -473,3 +473,4 @@ var (
  	_MonitorFromRect              = user32.NewProc("MonitorFromRect")
++	_MonitorFromWindow            = user32.NewProc("MonitorFromWindow")
  	_MoveWindow                   = user32.NewProc("MoveWindow")
  	_MsgWaitForMultipleObjectsEx  = user32.NewProc("MsgWaitForMultipleObjectsEx")
-@@ -503,6 +504,8 @@ var (
- 
- 	shcore            = syscall.NewLazySystemDLL("shcore")
- 	_GetDpiForMonitor = shcore.NewProc("GetDpiForMonitor")
-+	hasWindowDPI      = sync.OnceValue(func() bool { return _GetDpiForWindow.Find() == nil })
-+	hasMonitorDPI     = sync.OnceValue(func() bool { return _GetDpiForMonitor.Find() == nil })
- 
- 	gdi32          = syscall.NewLazySystemDLL("gdi32")
- 	_GetDeviceCaps = gdi32.NewProc("GetDeviceCaps")
-@@ -568,6 +571,9 @@ func GetPointerInfo(pointerId uint32) (PointerInfo, error) {
- }
- 
- func RegisterTouchWindow(hwnd syscall.Handle, flags uint32) error {
-+	if err := _RegisterTouchWindow.Find(); err != nil {
-+		return err
-+	}
- 	r1, _, err := _RegisterTouchWindow.Call(uintptr(hwnd), uintptr(flags))
- 	if r1 == 0 {
- 		return fmt.Errorf("RegisterTouchWindow failed: %v", err)
-@@ -576,6 +582,9 @@ func RegisterTouchWindow(hwnd syscall.Handle, flags uint32) error {
- }
- 
- func EnableMouseInPointer(enable uint) error {
-+	if _GetPointerInfo.Find() != nil || _EnableMouseInPointer.Find() != nil {
-+		return syscall.ERROR_NOT_SUPPORTED
-+	}
- 	r1, _, err := _EnableMouseInPointer.Call(uintptr(enable))
- 	if r1 == 0 {
- 		return fmt.Errorf("EnableMouseInPointer failed: %v", err)
-@@ -665,29 +674,6 @@ func getDeviceCaps(hdc syscall.Handle, index int32) int {
- 	return int(c)
- }
- 
--func getDpiForMonitor(hmonitor syscall.Handle, dpiType uint32) int {
--	var dpiX, dpiY uintptr
--	_GetDpiForMonitor.Call(uintptr(hmonitor), uintptr(dpiType), uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY)))
--	return int(dpiX)
--}
--
--// GetSystemDPI returns the effective DPI of the system.
--func GetSystemDPI() int {
--	// Check for GetDpiForMonitor, introduced in Windows 8.1.
--	if _GetDpiForMonitor.Find() == nil {
--		hmon := monitorFromPoint(Point{}, MONITOR_DEFAULTTOPRIMARY)
--		return getDpiForMonitor(hmon, MDT_EFFECTIVE_DPI)
--	} else {
--		// Fall back to the physical device DPI.
--		screenDC, err := GetDC(0)
--		if err != nil {
--			return 96
--		}
--		defer ReleaseDC(screenDC)
--		return getDeviceCaps(screenDC, LOGPIXELSX)
--	}
--}
--
- func GetKeyState(nVirtKey int32) int16 {
- 	c, _, _ := _GetKeyState.Call(uintptr(nVirtKey))
- 	return int16(c)
-@@ -713,13 +699,30 @@ func GetSystemMetrics(nIndex int) int {
- 
+@@ -714,10 +715,18 @@
  // GetWindowDPI returns the effective DPI of the window.
  func GetWindowDPI(hwnd syscall.Handle) int {
 -	// Check for GetDpiForWindow, introduced in Windows 10.
 -	if _GetDpiForWindow.Find() == nil {
-+	if hwnd != 0 && hasWindowDPI() {
++	if hwnd != 0 && _GetDpiForWindow.Find() == nil {
  		dpi, _, _ := _GetDpiForWindow.Call(uintptr(hwnd))
 -		return int(dpi)
 -	} else {
@@ -92,201 +19,22 @@ index 9564907..b8a6aca 100644
 +		if dpi != 0 {
 +			return int(dpi)
 +		}
-+	}
-+	// Windows 8.1 and early Windows 10 have per-monitor DPI but no window API.
-+	if hasMonitorDPI() {
-+		monitor, _, _ := _MonitorFromWindow.Call(uintptr(hwnd), MONITOR_DEFAULTTOPRIMARY)
-+		var x, y uint32
-+		hr, _, _ := _GetDpiForMonitor.Call(monitor, MDT_EFFECTIVE_DPI, uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)))
-+		if hr == 0 && x != 0 {
-+			return int(x)
-+		}
-+	}
-+	dc, err := GetDC(0)
-+	if err == nil {
-+		defer ReleaseDC(0, dc)
-+		dpi := getDeviceCaps(dc, LOGPIXELSX)
-+		if dpi > 0 {
-+			return dpi
-+		}
  	}
++
++	// Windows 10 before 1607 exposes per-monitor DPI but no window DPI API.
++	monitor, _, _ := _MonitorFromWindow.Call(uintptr(hwnd), MONITOR_DEFAULTTOPRIMARY)
++	dpi := getDpiForMonitor(syscall.Handle(monitor), MDT_EFFECTIVE_DPI)
++	if dpi > 0 {
++		return dpi
++	}
++
 +	return 96
  }
- 
- func GetWindowPlacement(hwnd syscall.Handle) WindowPlacement {
-@@ -882,11 +885,6 @@ func MoveWindow(hwnd syscall.Handle, x, y, width, height int32, repaint bool) {
- 	_MoveWindow.Call(uintptr(hwnd), uintptr(x), uintptr(y), uintptr(width), uintptr(height), paint)
- }
- 
--func monitorFromPoint(pt Point, flags uint32) syscall.Handle {
--	r, _, _ := _MonitorFromPoint.Call(uintptr(pt.X), uintptr(pt.Y), uintptr(flags))
--	return syscall.Handle(r)
--}
--
- func MsgWaitForMultipleObjectsEx(nCount uint32, pHandles uintptr, millis, mask, flags uint32) (uint32, error) {
- 	r, _, err := _MsgWaitForMultipleObjectsEx.Call(uintptr(nCount), pHandles, uintptr(millis), uintptr(mask), uintptr(flags))
- 	res := uint32(r)
-@@ -934,8 +932,8 @@ func RegisterClassEx(cls *WndClassEx) (uint16, error) {
- 	return uint16(a), nil
- }
- 
--func ReleaseDC(hdc syscall.Handle) {
--	_ReleaseDC.Call(uintptr(hdc))
-+func ReleaseDC(hwnd, hdc syscall.Handle) {
-+	_ReleaseDC.Call(uintptr(hwnd), uintptr(hdc))
- }
- 
- func SendMessage(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) error {
-@@ -955,7 +953,10 @@ func SetFocus(hwnd syscall.Handle) {
- }
- 
+@@ -957,3 +966,6 @@
  func SetThreadDpiAwarenessContext() {
 -	_SetThreadDpiAwarenessContext.Call(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-+	// Older releases inherit the best supported mode from the manifest.
++	// Before Windows 10 1607 the thread inherits DPI awareness from the manifest.
 +	if _SetThreadDpiAwarenessContext.Find() == nil {
 +		_SetThreadDpiAwarenessContext.Call(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
 +	}
  }
- 
- func SetCapture(hwnd syscall.Handle) syscall.Handle {
-diff --git a/vendor/gioui.org/app/os_windows.go b/vendor/gioui.org/app/os_windows.go
-index a356f27..a717414 100644
---- a/vendor/gioui.org/app/os_windows.go
-+++ b/vendor/gioui.org/app/os_windows.go
-@@ -44,8 +44,9 @@ type window struct {
- 
- 	// cursorIn tracks whether the cursor was inside the window according
- 	// to the most recent WM_SETCURSOR.
--	cursorIn bool
--	cursor   syscall.Handle
-+	cursorIn     bool
-+	cursor       syscall.Handle
-+	pointerInput bool
- 
- 	animating bool
- 
-@@ -201,11 +202,9 @@ func (w *window) init() error {
- 	if err != nil {
- 		return err
- 	}
--	if err := windows.RegisterTouchWindow(hwnd, 0); err != nil {
--		return err
--	}
--	if err := windows.EnableMouseInPointer(1); err != nil {
--		return err
-+	w.pointerInput = windows.EnableMouseInPointer(1) == nil
-+	if w.pointerInput {
-+		_ = windows.RegisterTouchWindow(hwnd, 0)
- 	}
- 	w.hdc, err = windows.GetDC(hwnd)
- 	if err != nil {
-@@ -307,11 +306,39 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
- 				return 0
- 			}
- 		}
-+	case windows.WM_MOUSEMOVE, windows.WM_LBUTTONDOWN, windows.WM_LBUTTONUP, windows.WM_RBUTTONDOWN, windows.WM_RBUTTONUP, windows.WM_MBUTTONDOWN, windows.WM_MBUTTONUP:
-+		if w.pointerInput {
-+			break
-+		}
-+		kind := pointer.Move
-+		buttons := mouseButtons(wParam)
-+		switch msg {
-+		case windows.WM_LBUTTONDOWN, windows.WM_RBUTTONDOWN, windows.WM_MBUTTONDOWN:
-+			kind = pointer.Press
-+			windows.SetCapture(w.hwnd)
-+		case windows.WM_LBUTTONUP, windows.WM_RBUTTONUP, windows.WM_MBUTTONUP:
-+			kind = pointer.Release
-+			if buttons == 0 {
-+				windows.ReleaseCapture()
-+			}
-+		}
-+		x, y := coordsFromlParam(lParam) // Already client coordinates.
-+		w.ProcessEvent(pointer.Event{
-+			Kind:      kind,
-+			Source:    pointer.Mouse,
-+			Buttons:   buttons,
-+			Position:  f32.Pt(float32(x), float32(y)),
-+			Time:      windows.GetMessageTime(),
-+			Modifiers: getModifiers(),
-+		})
- 	case windows.WM_POINTERDOWN, windows.WM_POINTERUP, windows.WM_POINTERUPDATE, windows.WM_POINTERCAPTURECHANGED:
-+		if !w.pointerInput {
-+			break
-+		}
- 		pid := getPointerIDwParam(wParam)
- 		pi, err := windows.GetPointerInfo(uint32(pid))
- 		if err != nil {
--			panic(err)
-+			break
- 		}
- 		switch msg {
- 		case windows.WM_POINTERDOWN:
-@@ -358,16 +385,21 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
- 		if e.abort {
- 			return 0
- 		}
--	case windows.WM_POINTERWHEEL:
--		w.scrollEvent(wParam, lParam, false, getModifiers())
--	case windows.WM_POINTERHWHEEL:
--		w.scrollEvent(wParam, lParam, true, getModifiers())
-+	case windows.WM_POINTERWHEEL, windows.WM_POINTERHWHEEL:
-+		if w.pointerInput {
-+			w.scrollEvent(wParam, lParam, msg == windows.WM_POINTERHWHEEL, getModifiers())
-+		}
-+	case windows.WM_MOUSEWHEEL, windows.WM_MOUSEHWHEEL:
-+		if !w.pointerInput {
-+			w.scrollEvent(wParam, lParam, msg == windows.WM_MOUSEHWHEEL, getModifiers())
-+			return 0
-+		}
- 	case windows.WM_DESTROY:
- 		w.ProcessEvent(Win32ViewEvent{})
- 		w.ProcessEvent(DestroyEvent{})
- 		w.w = nil
- 		if w.hdc != 0 {
--			windows.ReleaseDC(w.hdc)
-+			windows.ReleaseDC(w.hwnd, w.hdc)
- 			w.hdc = 0
- 		}
- 		// The system destroys the HWND for us.
-@@ -678,11 +710,28 @@ func coordsFromlParam(lParam uintptr) (int, int) {
- 	return x, y
- }
- 
-+func mouseButtons(wParam uintptr) pointer.Buttons {
-+	var buttons pointer.Buttons
-+	if wParam&0x01 != 0 { // MK_LBUTTON
-+		buttons |= pointer.ButtonPrimary
-+	}
-+	if wParam&0x02 != 0 { // MK_RBUTTON
-+		buttons |= pointer.ButtonSecondary
-+	}
-+	if wParam&0x10 != 0 { // MK_MBUTTON
-+		buttons |= pointer.ButtonTertiary
-+	}
-+	return buttons
-+}
-+
- func (w *window) scrollEvent(wParam, lParam uintptr, horizontal bool, kmods key.Modifiers) {
--	pid := getPointerIDwParam(wParam)
--	pi, err := windows.GetPointerInfo(uint32(pid))
--	if err != nil {
--		panic(err)
-+	buttons := mouseButtons(wParam)
-+	if w.pointerInput {
-+		pi, err := windows.GetPointerInfo(uint32(getPointerIDwParam(wParam)))
-+		if err != nil {
-+			return
-+		}
-+		buttons = getPointerButtons(pi)
- 	}
- 
- 	x, y := coordsFromlParam(lParam)
-@@ -707,7 +756,7 @@ func (w *window) scrollEvent(wParam, lParam uintptr, horizontal bool, kmods key.
- 		Kind:      pointer.Scroll,
- 		Source:    pointer.Mouse,
- 		Position:  p,
--		Buttons:   getPointerButtons(pi),
-+		Buttons:   buttons,
- 		Scroll:    sp,
- 		Modifiers: kmods,
- 		Time:      windows.GetMessageTime(),

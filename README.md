@@ -10,15 +10,7 @@ goom runs in the background and watches system commit memory. If Windows gets to
 
 ## Quick start
 
-Download the self-contained binary for your system from [Releases](https://github.com/coalaura/goom/releases):
-
-| Windows | Architecture | Download |
-| --- | --- | --- |
-| 10 (including the first release), 11 | Intel or AMD 64-bit | `goom-amd64.exe` |
-| 10, 11 on Arm | ARM64 | `goom-arm64.exe` |
-| 7 SP1, 8, 8.1 | Intel or AMD 64-bit | `goom-legacy-amd64.exe` |
-
-Use the legacy build only on fully updated systems. It uses [XTLS/go-win7](https://github.com/XTLS/go-win7) (see its required updates); Windows 8 is best effort. Older systems may use system DPI and mouse input instead of per-monitor scaling and touch. On Windows 7, a parent job can prevent the tray from starting. The monitor skips any process it cannot verify.
+goom supports 64-bit Windows 10 (starting with version 1507, build 10240) and Windows 11. Download `goom-amd64.exe` for Intel or AMD, or `goom-arm64.exe` for Arm, from [Releases](https://github.com/coalaura/goom/releases).
 
 Rename the download to `goom.exe` and try it in PowerShell:
 
@@ -109,7 +101,7 @@ Configuration, logging and the tray run separately from sampling. If the 64-even
 
 ## Building
 
-On Windows with Go 1.26.3 or later and Git, prepare Gio's Windows DPI and input fallbacks before testing or building:
+On Windows with Go 1.26.3 or later and Git, apply the Gio DPI fix for Windows 10 versions 1507 and 1511 before testing or building:
 
 ```powershell
 $env:CGO_ENABLED = '0'
@@ -119,5 +111,3 @@ go test ./...
 go build -ldflags="-H=windowsgui -X gioui.org/app.ID=GoomDashboard" -o goom.exe .
 .\goom.exe --version
 ```
-
-For the legacy binary, use the [pinned and checksum-verified XTLS toolchain](.github/workflows/release.yml) with `GOTOOLCHAIN=local`, `GOARCH=amd64` and `-tags=legacy` after the same Gio preparation. The build tag alone cannot make the official Go runtime run on older Windows.

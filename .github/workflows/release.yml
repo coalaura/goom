@@ -23,7 +23,6 @@ jobs:
       - run: go mod vendor
       - run: git apply assets/gio-windows.patch
       - run: go test ./...
-      - run: go test -tags=legacy ./...
 
   build:
     needs: test
@@ -31,46 +30,29 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        target: [amd64, arm64, legacy-amd64]
+        goarch: [amd64, arm64]
       fail-fast: false
-    env:
-      output: dist/goom-${{ matrix.target }}.exe
-      ldflags: -H=windowsgui -X gioui.org/app.ID=GoomDashboard -X main.Version=${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v7
       - run: go mod vendor
       - run: git apply assets/gio-windows.patch
       - name: Build
-        if: matrix.target != 'legacy-amd64'
+        id: build
         uses: coalaura/build@v1
         with:
           os: windows
-          arch: ${{ matrix.target }}
+          arch: ${{ matrix.goarch }}
           optimization: compatible
           generate: false
-          output: ${{ env.output }}
+          output: dist/goom-${{ matrix.goarch }}.exe
           go-flags: |
             -mod=vendor
-            -ldflags=${{ env.ldflags }}
-      - name: Build with XTLS/go-win7
-        if: matrix.target == 'legacy-amd64'
-        env:
-          GOTOOLCHAIN: local
-          GOROOT: ${{ runner.temp }}/go-win7
-          GOOS: windows
-          GOARCH: amd64
-          GOAMD64: v1
-          CGO_ENABLED: '0'
-        run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/go-win7.zip" https://github.com/XTLS/go-win7/releases/download/patched-1.27.5/go-for-win7-linux-amd64.zip
-          echo "066b2d4a478279c9fb7b8f4bb6ad006d948b24e3207b0483bc7f14df7827c66e  $RUNNER_TEMP/go-win7.zip" | sha256sum --check
-          unzip -q "$RUNNER_TEMP/go-win7.zip" -d "$GOROOT"
-          "$GOROOT/bin/go" build -mod=vendor -trimpath -buildvcs=false -tags=legacy,netgo,osusergo -ldflags="-s -w $ldflags" -o "$output" .
+            -ldflags=-H=windowsgui -X gioui.org/app.ID=GoomDashboard -X main.Version=${{ github.ref_name }}
       - name: Sign
         id: sign
         uses: coalaura/sign@v1
         with:
-          path: ${{ env.output }}
+          path: ${{ steps.build.outputs.path }}
           key: ${{ secrets.COALAURA_PFX }}
           passphrase: ${{ secrets.COALAURA_PFX_PASSWORD }}
           chain: |
@@ -78,7 +60,7 @@ jobs:
             https://wiese2.org/pki/root.pem
       - uses: actions/upload-artifact@v7
         with:
-          name: signed-goom-windows-${{ matrix.target }}
+          name: signed-goom-windows-${{ matrix.goarch }}
           path: ${{ steps.sign.outputs.path }}
           if-no-files-found: error
 
@@ -108,7 +90,6 @@ jobs:
           files: |
             dist/goom-amd64.exe
             dist/goom-arm64.exe
-            dist/goom-legacy-amd64.exe
             dist/SHA256SUMS
           fail_on_unmatched_files: true
           generate_release_notes: true

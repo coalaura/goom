@@ -143,7 +143,8 @@ func (run *runner) poll(ctx context.Context, now time.Time) error {
 
 func (run *runner) act(ctx context.Context, proc *process, entry *event) error {
 	dry := run.dryRun || run.config.DryRun
-	access := run.queryAccess
+
+	access := uint32(windows.PROCESS_QUERY_LIMITED_INFORMATION)
 
 	if !dry {
 		access |= windows.PROCESS_TERMINATE | windows.SYNCHRONIZE

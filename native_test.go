@@ -17,14 +17,7 @@ func TestNativeAllocations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var token windows.Token
-
-	err = windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &token)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	defer token.Close()
+	token := windows.GetCurrentProcessToken()
 
 	owner, err := token.GetTokenUser()
 	if err != nil {

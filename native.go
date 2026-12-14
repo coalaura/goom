@@ -41,7 +41,6 @@ type native struct {
 	lower                             [maxName * utf8.UTFMax]byte
 	created, exited, kernel, userTime windows.Filetime
 	critical                          uint32
-	queryAccess                       uint32
 	token                             windows.Token
 	active                            windows.Token
 	session                           uint32
@@ -123,7 +122,7 @@ func (system *native) eligible(proc *process, config *Config) bool {
 }
 
 func (system *native) verifiedName(proc *process, config *Config) ([]uint16, error) {
-	handle, err := windows.OpenProcess(system.queryAccess, false, proc.pid)
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, proc.pid)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +143,10 @@ func (system *native) verify(handle windows.Handle, proc *process, config *Confi
 		return nil, errUnverified
 	}
 
-	if !system.nonCritical(handle) {
+	system.critical = 1
+
+	ok, _, _ := syscall.SyscallN(isCritical.Addr(), uintptr(handle), uintptr(unsafe.Pointer(&system.critical)))
+	if ok == 0 || system.critical != 0 {
 		return nil, errUnverified
 	}
 
@@ -173,14 +175,6 @@ func (system *native) verify(handle windows.Handle, proc *process, config *Confi
 	}
 
 	return name, nil
-}
-
-func (system *native) checkCritical(handle windows.Handle) bool {
-	system.critical = 1
-
-	ok, _, _ := syscall.SyscallN(isCritical.Addr(), uintptr(handle), uintptr(unsafe.Pointer(&system.critical)))
-
-	return ok != 0 && system.critical == 0
 }
 
 func (system *native) allowed(name []uint16, config *Config) bool {
@@ -260,8 +254,7 @@ func (system *native) warn(proc *process, config *Config) {
 
 func newNative(service bool) (*native, error) {
 	// Resolve pressure-only calls before the system runs short of commit.
-	critical, access := criticalAPI()
-	procedures := []*windows.LazyProc{performance, critical, querySystem, terminateProcess}
+	procedures := []*windows.LazyProc{performance, isCritical, querySystem, terminateProcess}
 
 	if service {
 		procedures = append(procedures, queryUser)
@@ -274,7 +267,7 @@ func newNative(service bool) (*native, error) {
 		}
 	}
 
-	system := &native{buffer: make([]byte, snapshotBytes), self: windows.GetCurrentProcessId(), service: service, queryAccess: access}
+	system := &native{buffer: make([]byte, snapshotBytes), self: windows.GetCurrentProcessId(), service: service}
 
 	// Warm the lazy x/sys bindings even if no process is large enough at startup.
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, system.self)
