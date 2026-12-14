@@ -47,7 +47,7 @@ Click or right-click the icon to open the menu:
 | Pause / Resume Service | Suspends monitoring while keeping the tray available, or resumes with fresh samples. |
 | Uninstall & Quit | Asks for confirmation, then stops and removes the service. Your settings and logs are kept. |
 
-Service controls appear only in service mode and require administrator approval. When uninstalling from the tray, Windows removes the running uninstaller at the next reboot.
+Service controls appear only in service mode. You can pause and resume from the tray without administrator approval. Uninstalling still requires it, and Windows removes the running uninstaller at the next reboot.
 
 The tray runs as the signed-in user. The service starts it automatically, restarts it if it exits unexpectedly and closes it on sign-out or service stop. In console mode, the tray closes with the monitor.
 

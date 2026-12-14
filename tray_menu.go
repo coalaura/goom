@@ -85,9 +85,9 @@ func (ui *tray) menu() {
 
 		return
 	case menuPause:
-		err = requestControl(window, "--pause")
+		err = ui.sendRequest(trayPause)
 	case menuResume:
-		err = requestControl(window, "--resume")
+		err = ui.sendRequest(trayResume)
 	case menuUninstall:
 		message, _ := windows.UTF16PtrFromString("Stop and uninstall the goom service? Your settings and logs will be kept.")
 		caption, _ := windows.UTF16PtrFromString("Uninstall goom")
@@ -97,7 +97,7 @@ func (ui *tray) menu() {
 			return
 		}
 
-		err = requestControl(window, "--uninstall")
+		err = requestUninstall(window)
 	default:
 		return
 	}
@@ -105,6 +105,21 @@ func (ui *tray) menu() {
 	if err != nil && !errors.Is(err, windows.ERROR_CANCELLED) {
 		showTrayError(window, err)
 	}
+}
+
+func (ui *tray) sendRequest(command byte) error {
+	var written uint32
+
+	err := windows.WriteFile(ui.pipe, []byte{command}, &written, nil)
+	if err != nil {
+		return err
+	}
+
+	if written != 1 {
+		return windows.ERROR_BUSY
+	}
+
+	return nil
 }
 
 func openLogs() error {
@@ -131,8 +146,7 @@ func openLogs() error {
 	return windows.ShellExecute(0, nil, editor, log, nil, windows.SW_SHOWNORMAL)
 }
 
-// Let Windows authorize service changes separately from the read-only status pipe.
-func requestControl(window uintptr, action string) error {
+func requestUninstall(window uintptr) error {
 	path, err := os.Executable()
 	if err != nil {
 		return err
@@ -144,7 +158,7 @@ func requestControl(window uintptr, action string) error {
 	}
 
 	verb, _ := windows.UTF16PtrFromString("runas")
-	args, _ := windows.UTF16PtrFromString("--tray-action " + action)
+	args, _ := windows.UTF16PtrFromString("--tray-action --uninstall")
 
 	return windows.ShellExecute(windows.Handle(window), verb, app, args, nil, windows.SW_HIDE)
 }

@@ -29,6 +29,16 @@ type handler struct {
 	dry bool
 }
 
+type serviceControls struct {
+	pause chan bool
+	tray  chan trayRequest
+}
+
+type trayRequest struct {
+	user   *profile
+	paused bool
+}
+
 func (service handler) Execute(_ []string, requests <-chan svc.ChangeRequest, updates chan<- svc.Status) (bool, uint32) {
 	updates <- svc.Status{State: svc.StartPending}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -37,16 +47,18 @@ func (service handler) Execute(_ []string, requests <-chan svc.ChangeRequest, up
 	var changes atomic.Uint64
 
 	result := make(chan error, 1)
-	pause := make(chan bool)
+	controls := serviceControls{pause: make(chan bool), tray: make(chan trayRequest)}
 
 	go func() {
-		result <- watch(ctx, &changes, pause, service.dry)
+		result <- watch(ctx, &changes, controls, service.dry)
 	}()
 
 	status := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange | svc.AcceptPauseAndContinue}
 	updates <- status
 
 	for {
+		var paused bool
+
 		select {
 		case err := <-result:
 			if err != nil {
@@ -54,27 +66,31 @@ func (service handler) Execute(_ []string, requests <-chan svc.ChangeRequest, up
 			}
 
 			return false, 0
+		case request := <-controls.tray:
+			// A session switch can race a command from the outgoing tray.
+			select {
+			case <-request.user.stop:
+				continue
+			default:
+			}
+
+			if request.user.session != windows.WTSGetActiveConsoleSessionId() {
+				continue
+			}
+
+			paused = request.paused
 		case request := <-requests:
 			switch request.Cmd {
 			case svc.Interrogate:
 				updates <- status
+
+				continue
 			case svc.SessionChange:
 				changes.Add(1)
+
+				continue
 			case svc.Pause, svc.Continue:
-				// Synchronize with the sampling loop before acknowledging a pause.
-				select {
-				case pause <- request.Cmd == svc.Pause:
-				case <-result:
-					return true, 1
-				}
-
-				status.State = svc.Running
-
-				if request.Cmd == svc.Pause {
-					status.State = svc.Paused
-				}
-
-				updates <- status
+				paused = request.Cmd == svc.Pause
 			case svc.Stop, svc.Shutdown:
 				updates <- svc.Status{State: svc.StopPending, WaitHint: 10000}
 				cancel()
@@ -85,8 +101,25 @@ func (service handler) Execute(_ []string, requests <-chan svc.ChangeRequest, up
 				case <-time.After(10 * time.Second):
 					return true, 2
 				}
+			default:
+				continue
 			}
 		}
+
+		// Synchronize both control paths with sampling before reporting to Windows.
+		select {
+		case controls.pause <- paused:
+		case <-result:
+			return true, 1
+		}
+
+		status.State = svc.Running
+
+		if paused {
+			status.State = svc.Paused
+		}
+
+		updates <- status
 	}
 }
 
@@ -115,17 +148,6 @@ func manage(action string) error {
 
 	if service != nil {
 		defer service.Close()
-
-		switch action {
-		case "--pause":
-			_, err = service.Control(svc.Pause)
-
-			return err
-		case "--resume":
-			_, err = service.Control(svc.Continue)
-
-			return err
-		}
 
 		config, err = service.Config()
 		if err != nil {

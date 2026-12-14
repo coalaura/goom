@@ -181,7 +181,7 @@ func openTrayPipe(key string) (windows.Handle, error) {
 		return 0, err
 	}
 
-	pipe, err := windows.CreateFile(name, trayReadAccess, 0, nil, windows.OPEN_EXISTING, windows.SECURITY_SQOS_PRESENT|windows.SECURITY_ANONYMOUS, 0)
+	pipe, err := windows.CreateFile(name, trayAccess, 0, nil, windows.OPEN_EXISTING, windows.SECURITY_SQOS_PRESENT|windows.SECURITY_ANONYMOUS, 0)
 	if err != nil {
 		return 0, err
 	}

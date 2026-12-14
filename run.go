@@ -15,6 +15,7 @@ type runner struct {
 	monitor    *Monitor
 	workers    sync.WaitGroup
 	changes    *atomic.Uint64
+	tray       chan<- trayRequest
 	generation uint64
 	nextCheck  time.Time
 	config     *Config
@@ -74,6 +75,7 @@ func (run *runner) reconcile(now time.Time) error {
 		return errUnverified
 	}
 
+	user.tray = run.tray
 	run.workers.Go(user.run)
 
 	return nil
@@ -189,8 +191,8 @@ func (run *runner) act(ctx context.Context, proc *process, entry *event) error {
 	return nil
 }
 
-func watch(ctx context.Context, changes *atomic.Uint64, pause <-chan bool, dry bool) error {
-	service := pause != nil
+func watch(ctx context.Context, changes *atomic.Uint64, controls serviceControls, dry bool) error {
+	service := controls.pause != nil
 
 	name, err := windows.UTF16PtrFromString(`Global\GoomSingleInstanceMutex`)
 	if err != nil {
@@ -215,7 +217,7 @@ func watch(ctx context.Context, changes *atomic.Uint64, pause <-chan bool, dry b
 		return err
 	}
 
-	run := &runner{native: system, monitor: newMonitor(), changes: changes, dryRun: dry}
+	run := &runner{native: system, monitor: newMonitor(), changes: changes, tray: controls.tray, dryRun: dry}
 	defer run.workers.Wait()
 	defer run.detach()
 
@@ -226,7 +228,7 @@ func watch(ctx context.Context, changes *atomic.Uint64, pause <-chan bool, dry b
 		select {
 		case <-ctx.Done():
 			return nil
-		case paused := <-pause:
+		case paused := <-controls.pause:
 			run.paused = paused
 			run.monitor.reset()
 			run.broken = false

@@ -22,6 +22,7 @@ type profile struct {
 	log     logger
 	config  atomic.Pointer[Config]
 	status  atomic.Uint32
+	tray    chan<- trayRequest
 	stop    chan struct{}
 	failed  atomic.Bool
 }

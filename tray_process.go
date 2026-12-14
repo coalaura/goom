@@ -12,9 +12,11 @@ import (
 )
 
 const (
-	trayPipePrefix   = `\\.\pipe\goom-tray-`
-	trayReadAccess   = windows.FILE_GENERIC_READ | windows.FILE_WRITE_ATTRIBUTES
-	jobListAttribute = 0x0002000d // PROC_THREAD_ATTRIBUTE_JOB_LIST, Windows 10+
+	trayPipePrefix        = `\\.\pipe\goom-tray-`
+	trayAccess            = windows.FILE_GENERIC_READ | windows.FILE_WRITE_ATTRIBUTES | windows.FILE_WRITE_DATA
+	jobListAttribute      = 0x0002000d // PROC_THREAD_ATTRIBUTE_JOB_LIST, Windows 10+
+	trayPause        byte = 1
+	trayResume       byte = 2
 )
 
 type trayChild struct {
@@ -46,14 +48,16 @@ func (user *profile) serveTray() error {
 		return err
 	}
 
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	deadline := time.Now().Add(15 * time.Second)
 
 	var (
-		update  trayUpdate
-		written uint32
+		update     trayUpdate
+		written    uint32
+		nextUpdate time.Time
+		command    [1]byte
 	)
 
 	for {
@@ -90,6 +94,18 @@ func (user *profile) serveTray() error {
 				child.connected = true
 			}
 
+			if user.service {
+				err = user.readTrayRequest(pipe, &command)
+				if err != nil {
+					return err
+				}
+			}
+
+			if now.Before(nextUpdate) {
+				continue
+			}
+
+			nextUpdate = now.Add(time.Second)
 			update = user.log.nextAlert()
 			update.Status = user.status.Load()
 
@@ -108,6 +124,31 @@ func (user *profile) serveTray() error {
 			}
 		}
 	}
+}
+
+// Only the verified child can request a change, and only to the pause state.
+func (user *profile) readTrayRequest(pipe windows.Handle, command *[1]byte) error {
+	var read uint32
+
+	err := windows.ReadFile(pipe, command[:], &read, nil)
+	if errors.Is(err, windows.ERROR_NO_DATA) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if read != 1 || command[0] != trayPause && command[0] != trayResume {
+		return windows.ERROR_INVALID_DATA
+	}
+
+	select {
+	case user.tray <- trayRequest{user: user, paused: command[0] == trayPause}:
+	case <-user.stop:
+	}
+
+	return nil
 }
 
 func (child *trayChild) close() {
@@ -253,8 +294,8 @@ func newTrayPipe(token windows.Token, key string) (windows.Handle, error) {
 		return 0, err
 	}
 
-	// The client needs WRITE_ATTRIBUTES to switch its own handle to NOWAIT.
-	acl := fmt.Sprintf("D:P(A;;GA;;;SY)(A;;0x%x;;;%s)", trayReadAccess, logon.String())
+	// WRITE_DATA permits commands without granting GENERIC_WRITE's pipe creation right.
+	acl := fmt.Sprintf("D:P(A;;GA;;;SY)(A;;0x%x;;;%s)", trayAccess, logon.String())
 
 	descriptor, err := windows.SecurityDescriptorFromString(acl)
 	if err != nil {
@@ -266,5 +307,5 @@ func newTrayPipe(token windows.Token, key string) (windows.Handle, error) {
 
 	mode := uint32(windows.PIPE_TYPE_MESSAGE | windows.PIPE_READMODE_MESSAGE | windows.PIPE_NOWAIT | windows.PIPE_REJECT_REMOTE_CLIENTS)
 
-	return windows.CreateNamedPipe(name, windows.PIPE_ACCESS_OUTBOUND|windows.FILE_FLAG_FIRST_PIPE_INSTANCE, mode, 1, 8192, 0, 0, &security)
+	return windows.CreateNamedPipe(name, windows.PIPE_ACCESS_DUPLEX|windows.FILE_FLAG_FIRST_PIPE_INSTANCE, mode, 1, 8192, 256, 0, &security)
 }
