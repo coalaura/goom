@@ -200,8 +200,13 @@ func (child *trayChild) start(user *profile, key string) error {
 		return err
 	}
 
-	// Associate the job at creation: there must be no orphan window between
-	// creating the process and assigning it to the job.
+	// Older attribute lists may accept an unknown attribute and fail only
+	// at process creation. Don't rely on Update alone to detect support.
+	if windows.RtlGetVersion().MajorVersion < 10 {
+		return child.startSuspended(user, app, command)
+	}
+
+	// Associate the job atomically at creation on Windows 10 and newer.
 	attributes, err := windows.NewProcThreadAttributeList(1)
 	if err != nil {
 		return err
@@ -211,6 +216,10 @@ func (child *trayChild) start(user *profile, key string) error {
 
 	err = attributes.Update(jobListAttribute, unsafe.Pointer(&child.job), unsafe.Sizeof(child.job))
 	if err != nil {
+		if errors.Is(err, windows.ERROR_NOT_SUPPORTED) || errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+			return child.startSuspended(user, app, command)
+		}
+
 		return err
 	}
 
@@ -219,19 +228,53 @@ func (child *trayChild) start(user *profile, key string) error {
 	info.Cb = uint32(unsafe.Sizeof(info))
 	info.ProcThreadAttributeList = attributes.List()
 
-	flags := uint32(windows.CREATE_NO_WINDOW | windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT)
-
-	if user.service {
-		err = user.launchTray(app, command, flags, &info.StartupInfo, &child.process)
-	} else {
-		err = windows.CreateProcess(app, command, nil, nil, false, flags, nil, nil, &info.StartupInfo, &child.process)
-	}
-
+	err = child.create(user, app, command, windows.EXTENDED_STARTUPINFO_PRESENT, &info.StartupInfo)
 	if err != nil {
 		return err
 	}
 
 	return windows.CloseHandle(child.process.Thread)
+}
+
+// Older systems have no job list attribute. Never let the tray run outside
+// its job, even when the parent job disallows nesting (notably on Windows 7).
+func (child *trayChild) startSuspended(user *profile, app, command *uint16) error {
+	var info windows.StartupInfo
+
+	info.Cb = uint32(unsafe.Sizeof(info))
+
+	err := child.create(user, app, command, windows.CREATE_SUSPENDED, &info)
+	if err != nil {
+		return err
+	}
+
+	defer windows.CloseHandle(child.process.Thread)
+
+	err = windows.AssignProcessToJobObject(child.job, child.process.Process)
+	if err == nil {
+		var count uint32
+
+		count, err = windows.ResumeThread(child.process.Thread)
+		if err == nil && count != 1 {
+			err = windows.ERROR_INVALID_STATE
+		}
+	}
+
+	if err != nil {
+		_ = windows.TerminateProcess(child.process.Process, 1)
+	}
+
+	return err
+}
+
+func (child *trayChild) create(user *profile, app, command *uint16, flags uint32, info *windows.StartupInfo) error {
+	flags |= windows.CREATE_NO_WINDOW | windows.CREATE_UNICODE_ENVIRONMENT
+
+	if user.service {
+		return user.launchTray(app, command, flags, info, &child.process)
+	}
+
+	return windows.CreateProcess(app, command, nil, nil, false, flags, nil, nil, info, &child.process)
 }
 
 func (user *profile) launchTray(app, command *uint16, flags uint32, info *windows.StartupInfo, process *windows.ProcessInformation) error {

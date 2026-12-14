@@ -1,0 +1,2 @@
+# Match the vendored Go sources even on Windows checkouts.
+assets/gio-windows.patch text eol=lf
