@@ -15,8 +15,8 @@ type testScanner struct {
 }
 
 var (
-	healthy  = memory{12 << 30, 32 << 30, 16 << 30}
-	pressure = memory{31 << 30, 32 << 30, 16 << 30}
+	healthy  = memory{used: 12 << 30, limit: 32 << 30, physical: 16 << 30}
+	pressure = memory{used: 31 << 30, limit: 32 << 30, physical: 16 << 30}
 )
 
 func (source *testScanner) snapshot(dst []process, minimum uint64) ([]process, bool) {
@@ -54,7 +54,7 @@ func TestConfig(t *testing.T) {
 
 func TestPressure(t *testing.T) {
 	config := defaults(t)
-	small := memory{3 << 30, 4 << 30, 4 << 30}
+	small := memory{used: 3 << 30, limit: 4 << 30, physical: 4 << 30}
 
 	if small.pressured(&config) {
 		t.Fatal("oversized reserve on small machine")

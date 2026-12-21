@@ -74,6 +74,11 @@ func TestActivityDetails(t *testing.T) {
 		t.Fatal(formatted)
 	}
 
+	withSnapshot := formatLine(line + " commit_used=31744MiB commit_limit=32768MiB commit_remaining=1024MiB commit_reserve=2048MiB physical_available=8192MiB physical_total=16384MiB private_growth=0.0MiB/s")
+	if withSnapshot != formatted {
+		t.Fatal(withSnapshot)
+	}
+
 	growth := formatLine("2026-04-04T11:10:01Z rapid private commit growth pid=789 private=1536MiB")
 	if growth.title != "Rapid memory growth" || growth.detail != "PID 789   \u00b7   1.5 GiB" || !growth.warning {
 		t.Fatal(growth)

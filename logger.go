@@ -22,6 +22,9 @@ type event struct {
 	notice  tray.Notice
 	pid     uint32
 	private uint64
+	sample  memory
+	reserve uint64
+	growth  float64
 	name    [maxName + 1]uint16
 	err     error
 	code    syscall.Errno
@@ -76,7 +79,12 @@ func (log *logger) run(root *os.Root) {
 
 		var line strings.Builder
 
-		line.Grow(160)
+		sample := entry.sample
+		if sample.valid() {
+			line.Grow(384)
+		} else {
+			line.Grow(160)
+		}
 
 		fmt.Fprintf(&line, "%s %s", entry.when.Format(time.RFC3339Nano), entry.message)
 
@@ -98,6 +106,13 @@ func (log *logger) run(root *os.Root) {
 
 		if dropped != 0 || failures != 0 {
 			fmt.Fprintf(&line, " (dropped=%d write_errors=%d)", dropped, failures)
+		}
+
+		if sample.valid() {
+			fmt.Fprintf(&line, " commit_used=%dMiB commit_limit=%dMiB", sample.used/mib, sample.limit/mib)
+			fmt.Fprintf(&line, " commit_remaining=%dMiB commit_reserve=%dMiB", (sample.limit-sample.used)/mib, entry.reserve/mib)
+			fmt.Fprintf(&line, " physical_available=%dMiB physical_total=%dMiB", sample.available/mib, sample.physical/mib)
+			fmt.Fprintf(&line, " private_growth=%.1fMiB/s", entry.growth/mib)
 		}
 
 		line.WriteByte('\n')

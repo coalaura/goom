@@ -138,6 +138,8 @@ func (row *activityRow) process(message, process string) {
 		size = strconv.FormatFloat(float64(mib)/1024, 'f', 1, 64) + " GiB"
 	}
 
+	// Keep the full memory snapshot in the log only.
+	suffix, _, _ = strings.Cut(suffix, " commit_used=")
 	row.detail = "PID " + pid + detailSeparator + size + suffix
 
 	if name != "" {

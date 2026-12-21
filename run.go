@@ -123,7 +123,7 @@ func (run *runner) poll(ctx context.Context, now time.Time) error {
 		return nil
 	}
 
-	entry := event{pid: proc.pid, private: proc.private}
+	entry := event{pid: proc.pid, private: proc.private, sample: sample, growth: proc.growth(now)}
 
 	err = run.act(ctx, proc, &entry)
 	if err != nil {
@@ -131,6 +131,7 @@ func (run *runner) poll(ctx context.Context, now time.Time) error {
 		entry.err = err
 	}
 
+	entry.reserve = entry.sample.reserve(config)
 	run.user.log.send(entry)
 	run.monitor.finish(time.Now(), proc, config, err)
 
@@ -168,7 +169,12 @@ func (run *runner) act(ctx context.Context, proc *process, entry *event) error {
 
 	copy(entry.name[:], name)
 
-	if run.config != run.user.config.Load() || !run.sample().pressured(run.config) || ctx.Err() != nil {
+	if run.config != run.user.config.Load() {
+		return errUnverified
+	}
+
+	entry.sample = run.sample()
+	if !entry.sample.pressured(run.config) || ctx.Err() != nil {
 		return errUnverified
 	}
 

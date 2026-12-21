@@ -13,9 +13,10 @@ const (
 )
 
 type memory struct {
-	used     uint64
-	limit    uint64
-	physical uint64
+	used      uint64
+	limit     uint64
+	physical  uint64
+	available uint64
 }
 
 type process struct {
@@ -49,12 +50,15 @@ func (sample memory) valid() bool {
 	return sample.limit != 0 && sample.used <= sample.limit && sample.physical != 0
 }
 
-func (sample memory) pressured(config *Config) bool {
+func (sample memory) reserve(config *Config) uint64 {
 	// An absolute reserve must not consume most of a small commit limit.
 	reserve := min(config.HeadroomMiB*mib, sample.limit/10)
-	reserve = max(reserve, sample.limit/100*config.HeadroomPercent)
 
-	return sample.valid() && sample.limit-sample.used < reserve
+	return max(reserve, sample.limit/100*config.HeadroomPercent)
+}
+
+func (sample memory) pressured(config *Config) bool {
+	return sample.valid() && sample.limit-sample.used < sample.reserve(config)
 }
 
 func (proc *process) observe(previous *process, last, now time.Time, sample memory, config *Config) {

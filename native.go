@@ -71,7 +71,12 @@ func (stats *performanceInfo) sample() memory {
 
 	page := uint64(stats.pageSize)
 
-	return memory{uint64(stats.commit) * page, uint64(stats.limit) * page, uint64(stats.physical) * page}
+	return memory{
+		used:      uint64(stats.commit) * page,
+		limit:     uint64(stats.limit) * page,
+		physical:  uint64(stats.physical) * page,
+		available: uint64(stats.available) * page,
+	}
 }
 
 func (system *native) snapshot(dst []process, minimum uint64) ([]process, bool) {
